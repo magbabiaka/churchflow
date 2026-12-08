@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
-import { requireUser } from "@/lib/auth";
+import { isAdmin, requireUser } from "@/lib/auth";
 import { fmtClock, fmtService, fmtShort } from "@/lib/tz";
 import { countdown, DateBlock, Flash, StatusBadge } from "@/components/ui";
 import { acceptAction, cancelSwapAction, declineAction, respondSwapAction } from "@/app/actions/volunteer";
@@ -26,6 +26,24 @@ async function load(userId: string) {
     }),
   ]);
   return { mine, askedOfMe, sentByMe };
+}
+
+/** Quick team health for admins: open slots, drafts, pending replies, backup searches (next 4 weeks, real services). */
+async function teamPulse(u: { organizationId: string; role: string; leadTeamIds: string[] }) {
+  const now = new Date();
+  const until = new Date(now.getTime() + 28 * 24 * 3600 * 1000);
+  const scope = u.role === "ORG_ADMIN" ? {} : { position: { teamId: { in: u.leadTeamIds } } };
+  const services = await db.service.findMany({
+    where: { organizationId: u.organizationId, isPractice: false, startsAt: { gt: now, lte: until } },
+    include: { needs: { where: u.role === "ORG_ADMIN" ? {} : { position: { teamId: { in: u.leadTeamIds } } } }, assignments: { where: { status: { not: "DECLINED" }, ...scope } } },
+  });
+  let open = 0, pending = 0, declining = 0;
+  for (const s of services) {
+    for (const n of s.needs) open += Math.max(0, n.count - s.assignments.filter((a) => a.positionId === n.positionId).length);
+    pending += s.publishedAt ? s.assignments.filter((a) => a.status === "PENDING" && !a.declineRequestedAt).length : 0;
+    declining += s.assignments.filter((a) => a.declineRequestedAt).length;
+  }
+  return { open, pending, declining, drafts: services.filter((s) => !s.publishedAt).length };
 }
 
 function Actions({ a, size = "" }: { a: Mine; size?: string }) {
@@ -66,16 +84,40 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
   const tz = u.organization.timezone;
   const { mine, askedOfMe, sentByMe } = await load(u.id);
   const [next, ...later] = mine;
+  const admin = isAdmin(u);
+  const team = admin ? await teamPulse(u) : null;
 
   return (
     <>
       <section className="stage">
         <div className="stage-inner">
           <h1>Hi {u.firstName}</h1>
-          <p>{mine.length ? `You're on ${mine.length} upcoming ${mine.length === 1 ? "service" : "services"}.` : "Nothing on your schedule yet."}</p>
+          <p>{admin && team
+            ? `${team.open} open slot${team.open === 1 ? "" : "s"} and ${team.declining} backup search${team.declining === 1 ? "" : "es"} across the next 4 weeks.`
+            : mine.length ? `You're on ${mine.length} upcoming ${mine.length === 1 ? "service" : "services"}.` : "Nothing on your schedule yet."}</p>
         </div>
       </section>
       <main className="narrow">
+        {admin && team && (
+          <article className="callcard">
+            <div className="when" style={{ background: "var(--navy-2)" }}>
+              <div className="wd">Open</div>
+              <div className="dd">{team.open}</div>
+              <div className="mo">slots</div>
+            </div>
+            <div className="what">
+              <span className="kicker">Team schedule · next 4 weeks</span>
+              <div className="role" style={{ fontSize: "1.45rem" }}>{team.open ? "Slots to fill" : "Fully staffed"}</div>
+              <div className="meta">{team.drafts} draft service{team.drafts === 1 ? "" : "s"} not published yet · {team.pending} waiting on a reply · {team.declining} looking for a backup</div>
+              <div className="actions">
+                <Link className="btn" href="/admin/schedule">Open schedule board</Link>
+                <Link className="btn secondary" href="/admin">Admin dashboard</Link>
+              </div>
+            </div>
+          </article>
+        )}
+
+        {admin && <h2 style={{ marginTop: 6 }}>Your own serving</h2>}
         {next ? (
           <article className={`callcard ${next.declineRequestedAt ? "declining" : ""}`}>
             <DateBlock date={next.service.startsAt} tz={tz} className="when" />
@@ -91,6 +133,9 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
             </div>
           </article>
         ) : (
+          admin ? (
+            <p className="muted" style={{ marginTop: -4 }}>You&apos;re not on any upcoming service. To serve yourself, add your own name on the schedule board like anyone else.</p>
+          ) : (
           <article className="card" style={{ textAlign: "center", padding: "28px 18px" }}>
             <h2 style={{ justifyContent: "center" }}>You&apos;re not scheduled yet</h2>
             <p className="muted">When your team lead schedules you, it shows up here and we&apos;ll text you to confirm.</p>
@@ -99,6 +144,7 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
               <Link className="btn ghost" href="/services">See upcoming services</Link>
             </div>
           </article>
+          )
         )}
 
         <Flash sp={sp} />
@@ -162,7 +208,7 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
           </section>
         )}
 
-        <p className="hint" style={{ textAlign: "center" }}>You can also just reply <strong>YES</strong> or <strong>NO</strong> to our texts.</p>
+        {!admin && <p className="hint" style={{ textAlign: "center" }}>You can also just reply <strong>YES</strong> or <strong>NO</strong> to our texts.</p>}
       </main>
     </>
   );

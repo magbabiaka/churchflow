@@ -28,7 +28,8 @@ export async function loginAction(fd: FormData) {
   }
   await createSession(p.id, p.organizationId);
   if (p.mustChangePassword) redirect("/welcome?step=1&reset=1");
-  redirect(next);
+  const adminRoles = ["ORG_ADMIN", "TEAM_ADMIN", "TEAM_LEAD"];
+  redirect(next === "/" && adminRoles.includes(p.role) ? "/admin" : next);
 }
 
 export async function requestLinkAction(fd: FormData) {
