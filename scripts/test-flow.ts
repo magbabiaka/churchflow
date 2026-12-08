@@ -1,0 +1,197 @@
+// End-to-end test of the scheduling engine against a throwaway "test" organization.
+//   npm run test:flow
+// Covers: publish → YES/NO by SMS → backup on decline → swap → lineup with change markers →
+// morning changes-only update → late decline → escalation → trade → time off → ambiguous replies →
+// broadcast audience → quiet hours → Twilio signature.
+import crypto from "node:crypto";
+import { db } from "../src/lib/db";
+import {
+  createAssignment, publishService, requestCover, proposeTrade, respondSwap, processDeadlines,
+  availableFor, checkEligible, declineDeadline,
+} from "../src/lib/engine";
+import { handleInbound, parseReply } from "../src/lib/inbound";
+import { buildRoster, diffRosters, sendEvening, sendMorning, lineupTick } from "../src/lib/lineup";
+import { resolveAudience } from "../src/lib/broadcast";
+import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
+import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
+
+let pass = 0, fail = 0;
+function ok(cond: unknown, label: string) {
+  if (cond) { pass++; console.log("  ✓", label); } else { fail++; console.log("  ✗", label); }
+}
+const H = 3600 * 1000;
+
+async function reset() {
+  const org = await db.organization.findUnique({ where: { slug: "test" } });
+  if (!org) return;
+  const where = { organizationId: org.id };
+  await db.auditLog.deleteMany({ where });
+  await db.message.deleteMany({ where });
+  await db.broadcast.deleteMany({ where });
+  await db.swapRequest.deleteMany({ where });
+  await db.assignment.deleteMany({ where });
+  await db.service.deleteMany({ where });
+  await db.position.deleteMany({ where });
+  await db.team.deleteMany({ where });
+  await db.person.deleteMany({ where });
+  await db.organization.delete({ where: { id: org.id } });
+}
+
+async function lastTo(personId: string, kind?: string) {
+  return db.message.findFirst({ where: { personId, direction: "OUT", ...(kind ? { kind } : {}) }, orderBy: { createdAt: "desc" } });
+}
+
+async function main() {
+  await reset();
+  const tz = "America/New_York";
+  const org = await db.organization.create({ data: { name: "Test Church", slug: "test", timezone: tz, smsPrefix: "TEST Tech", quietStartHour: 3, quietEndHour: 4 } });
+  const team = await db.team.create({ data: { organizationId: org.id, name: "Tech" } });
+  const audio = await db.position.create({ data: { organizationId: org.id, teamId: team.id, name: "Audio", sortOrder: 0 } });
+  const camera = await db.position.create({ data: { organizationId: org.id, teamId: team.id, name: "Camera", sortOrder: 1, slotsPerService: 2 } });
+  const mk = (firstName: string, phone: string, role: "ORG_ADMIN" | "VOLUNTEER" = "VOLUNTEER") =>
+    db.person.create({ data: { organizationId: org.id, firstName, lastName: "Test", phone, role } });
+  const lead = await mk("Lena", "+15550000001", "ORG_ADMIN");
+  const ada = await mk("Ada", "+15550000002");
+  const femi = await mk("Femi", "+15550000003");
+  const tunde = await mk("Tunde", "+15550000004");
+  const joy = await mk("Joy", "+15550000005");
+  const kemi = await mk("Kemi", "+15550000006");
+  await db.teamMembership.create({ data: { personId: lead.id, teamId: team.id, isLead: true } });
+  for (const p of [ada, femi, tunde, joy, kemi]) {
+    await db.teamMembership.create({ data: { personId: p.id, teamId: team.id } });
+    await db.qualification.create({ data: { personId: p.id, positionId: camera.id } });
+  }
+  for (const p of [ada, femi, kemi]) await db.qualification.create({ data: { personId: p.id, positionId: audio.id } });
+
+  const day = (n: number) => addDays(localDate(new Date(), tz), n);
+  const svc = async (n: number, time = "11:00") => {
+    const s = await db.service.create({ data: { organizationId: org.id, name: "Sunday Service", startsAt: zonedToUtc(day(n), time, tz) } });
+    await db.serviceNeed.create({ data: { serviceId: s.id, positionId: audio.id, count: 1 } });
+    await db.serviceNeed.create({ data: { serviceId: s.id, positionId: camera.id, count: 2 } });
+    return s;
+  };
+
+  console.log("\n1. Publish + YES/NO by text");
+  const s1 = await svc(4);
+  await createAssignment({ orgId: org.id, serviceId: s1.id, positionId: audio.id, personId: ada.id });
+  await createAssignment({ orgId: org.id, serviceId: s1.id, positionId: camera.id, personId: femi.id });
+  await createAssignment({ orgId: org.id, serviceId: s1.id, positionId: camera.id, personId: tunde.id });
+  ok((await db.message.count({ where: { organizationId: org.id } })) === 0, "nothing sent before publishing");
+  await publishService(s1.id);
+  const req = await lastTo(ada.id, "assignment");
+  ok(req?.body.includes("Reply YES to confirm") && req.body.startsWith("TEST Tech:"), "assignment request texted with prefix + YES/NO");
+  await handleInbound("+15550000002", "Yes");
+  await handleInbound("(555) 000-0003", "y");
+  const a1 = await db.assignment.findFirstOrThrow({ where: { serviceId: s1.id, personId: ada.id } });
+  ok(a1.status === "ACCEPTED", "Ada's YES confirmed her");
+  ok((await db.assignment.findFirstOrThrow({ where: { serviceId: s1.id, personId: femi.id } })).status === "ACCEPTED", "Femi's 'y' (different phone format) confirmed him");
+  await handleInbound("+15550000004", "No sorry");
+  const t1 = await db.assignment.findFirstOrThrow({ where: { serviceId: s1.id, personId: tunde.id } });
+  ok(!!t1.declineRequestedAt && t1.status !== "DECLINED", "Tunde's NO: still on roster, decline pending");
+  ok(Math.abs(t1.declineDeadline!.getTime() - (t1.declineRequestedAt!.getTime() + 24 * H)) < 5000, "backup deadline = 24h");
+  ok((await lastTo(tunde.id, "reply"))?.body.includes("Pick a backup"), "Tunde got the pick-a-backup link");
+
+  console.log("\n2. Backup on decline (cover) — no team-wide noise");
+  const avail = await availableFor(camera.id, s1, org, [femi.id, tunde.id]);
+  ok(avail.map((p) => p.firstName).sort().join(",") === "Ada,Joy,Kemi".replace("Ada,", ""), "available excludes people already serving (Ada on Audio)");
+  const cover = await requestCover({ assignmentId: t1.id, requesterId: tunde.id, targetPersonId: joy.id });
+  ok((await lastTo(joy.id, "swap"))?.body.includes(`Ref ${cover.refCode}`), "Joy got the cover request with a ref");
+  await handleInbound("+15550000005", "YES");
+  ok((await db.assignment.findUniqueOrThrow({ where: { id: t1.id } })).status === "DECLINED", "Tunde released after Joy accepted");
+  ok(!!(await db.assignment.findFirst({ where: { serviceId: s1.id, personId: joy.id, status: "ACCEPTED" } })), "Joy confirmed on Camera");
+  ok((await db.message.count({ where: { organizationId: org.id, kind: "lineup" } })) === 0, "swap sent NO team-wide lineup text");
+  ok((await db.message.count({ where: { personId: lead.id, kind: "swap" } })) === 0, "lead got NO swap SMS (in-app only by default)");
+  ok((await db.notification.count({ where: { personId: lead.id } })) >= 1, "lead got an in-app heads-up");
+
+  console.log("\n3. Evening lineup = final roster, changes marked");
+  const ev = await sendEvening(s1.id);
+  console.log(ev.text.split("\n").map((l) => "      " + l).join("\n"));
+  ok(ev.text.includes("Camera: Femi, Joy*") || ev.text.includes("Camera: Joy*, Femi"), "Joy marked * as changed");
+  ok(ev.text.includes("* changed: Joy for Tunde (Camera)"), "change line explains Joy for Tunde");
+  ok(!ev.text.includes("Tunde,") && !ev.text.match(/Camera: .*Tunde/), "Tunde not listed");
+  ok(ev.recipients === 4, "sent to 3 serving + 1 lead (4)");
+
+  console.log("\n4. Morning: changes only");
+  const fa = await db.assignment.findFirstOrThrow({ where: { serviceId: s1.id, personId: femi.id, status: "ACCEPTED" } });
+  await requestCover({ assignmentId: fa.id, requesterId: femi.id, targetPersonId: kemi.id });
+  await respondSwap((await db.swapRequest.findFirstOrThrow({ where: { targetPersonId: kemi.id, status: "PENDING" } })).id, kemi.id, true);
+  const mo = await sendMorning(s1.id);
+  console.log("      " + mo.text);
+  ok(mo.mode === "update" && mo.text.includes("UPDATE: Camera now Kemi (was Femi)"), "morning UPDATE lists only Kemi for Femi");
+  const mo2 = await db.service.findUniqueOrThrow({ where: { id: s1.id }, include: { snapshots: true } });
+  ok(mo2.snapshots.some((x) => x.kind === "MORNING"), "morning snapshot stored");
+
+  console.log("\n5. Net changes collapse (A→B→A = no change)");
+  const r = await buildRoster(s1.id);
+  const swapped = JSON.parse(JSON.stringify(r));
+  swapped.positions[0].people[0] = { id: "x", name: "X", first: "X", status: "ACCEPTED" };
+  ok(diffRosters(r, swapped).length === 1, "A→B detected");
+  ok(diffRosters(r, r).length === 0, "A→B→A shows no change");
+
+  console.log("\n6. Late decline → lead texted immediately; escalation at deadline");
+  const late = await db.service.create({ data: { organizationId: org.id, name: "Wednesday Service", startsAt: new Date(Date.now() + 20 * H) } });
+  await db.serviceNeed.create({ data: { serviceId: late.id, positionId: audio.id, count: 1 } });
+  const la = await createAssignment({ orgId: org.id, serviceId: late.id, positionId: audio.id, personId: femi.id });
+  await publishService(late.id);
+  await handleInbound("+15550000003", `NO ${la.refCode}`);
+  const la2 = await db.assignment.findUniqueOrThrow({ where: { id: la.id } });
+  const d = declineDeadline(late.startsAt, la2.declineRequestedAt!);
+  ok(d.late && Math.abs(la2.declineDeadline!.getTime() - (late.startsAt.getTime() - 2 * H)) < 5000, "late: deadline = service − 2h");
+  ok((await lastTo(lead.id, "escalation"))?.body.includes("LATE DECLINE"), "lead texted LATE DECLINE");
+  await processDeadlines(new Date(la2.declineDeadline!.getTime() + 60000));
+  ok((await db.assignment.findUniqueOrThrow({ where: { id: la.id } })).endedReason === "escalated", "escalated after deadline");
+  ok((await lastTo(lead.id, "escalation"))?.body.includes("UNCOVERED"), "lead texted UNCOVERED");
+
+  console.log("\n7. Trade (auto-approved when both qualified + free)");
+  const s3 = await svc(9), s4 = await svc(16);
+  const ta = await createAssignment({ orgId: org.id, serviceId: s3.id, positionId: audio.id, personId: ada.id });
+  const tb = await createAssignment({ orgId: org.id, serviceId: s4.id, positionId: audio.id, personId: kemi.id });
+  const tr = await proposeTrade({ myAssignmentId: ta.id, requesterId: ada.id, theirAssignmentId: tb.id });
+  await respondSwap(tr.id, kemi.id, true);
+  ok((await db.assignment.findUniqueOrThrow({ where: { id: ta.id } })).personId === kemi.id && (await db.assignment.findUniqueOrThrow({ where: { id: tb.id } })).personId === ada.id, "dates traded");
+  let threw = "";
+  try { await proposeTrade({ myAssignmentId: tb.id, requesterId: ada.id, theirAssignmentId: (await createAssignment({ orgId: org.id, serviceId: s3.id, positionId: camera.id, personId: tunde.id })).id }); } catch (e) { threw = (e as Error).message; }
+  ok(threw.includes("isn't qualified"), `unqualified trade blocked ("${threw}")`);
+
+  console.log("\n8. Time off");
+  await db.blockout.create({ data: { personId: joy.id, startDate: day(9), endDate: day(9) } });
+  ok(!(await checkEligible(joy, camera.id, s3, org)).ok, "Joy not eligible on her day off");
+  await db.blockout.create({ data: { personId: kemi.id, weekday: new Date(s4.startsAt.toLocaleString("en-US", { timeZone: tz })).getDay(), nthWeek: null, startDate: day(0) } });
+  ok(!(await checkEligible(kemi, camera.id, s4, org)).ok, "recurring weekly time off respected");
+
+  console.log("\n9. Ambiguous replies + parsing");
+  const amb1 = await createAssignment({ orgId: org.id, serviceId: s3.id, positionId: camera.id, personId: femi.id, force: true });
+  await createAssignment({ orgId: org.id, serviceId: s4.id, positionId: camera.id, personId: femi.id, force: true });
+  await publishService(s3.id); await publishService(s4.id);
+  const reply = await handleInbound("+15550000003", "yes");
+  ok(reply.includes("You have 2 open requests"), "two open requests → asks for the Ref");
+  await handleInbound("+15550000003", `YES ${amb1.refCode}`);
+  ok((await db.assignment.findUniqueOrThrow({ where: { id: amb1.id } })).status === "ACCEPTED", "YES with ref confirmed the right one");
+  ok(parseReply("Can't make it").intent === "NO" && parseReply("OK 1234").ref === "1234" && parseReply("STOP").intent === "STOP", "parser handles can't / ref / STOP");
+  await handleInbound("+15550000006", "STOP");
+  ok(!!(await db.person.findUniqueOrThrow({ where: { id: kemi.id } })).smsOptOutAt, "STOP opts out");
+
+  console.log("\n10. Broadcast audience, quiet hours, signature, scheduler");
+  ok((await resolveAudience(org.id, { all: true }, null)).length === 6, "‘everyone’ = 6 team members");
+  ok((await resolveAudience(org.id, { positionIds: [audio.id] }, null)).length === 3, "by position Audio = 3");
+  const quietOrg = { ...org, quietStartHour: 21, quietEndHour: 7 };
+  ok(inQuietHours(quietOrg, zonedToUtc(day(1), "22:30", tz)) && !inQuietHours(quietOrg, zonedToUtc(day(1), "12:00", tz)), "quiet hours 9 PM–7 AM");
+  process.env.TWILIO_AUTH_TOKEN = "test_token";
+  const params = { From: "+15550000002", Body: "YES" };
+  const sig = crypto.createHmac("sha1", "test_token").update("https://x.test/api/sms/inbound" + "BodyYES" + "From+15550000002").digest("base64");
+  ok(validTwilioSignature("https://x.test/api/sms/inbound", params, sig) && !validTwilioSignature("https://x.test/api/sms/inbound", params, "bad"), "Twilio signature check");
+  delete process.env.TWILIO_AUTH_TOKEN;
+  const s5 = await svc(1, "11:00");
+  await createAssignment({ orgId: org.id, serviceId: s5.id, positionId: audio.id, personId: ada.id });
+  await publishService(s5.id);
+  const eveningAt = zonedToUtc(day(0), "19:05", tz);
+  const sent = await lineupTick(eveningAt);
+  ok(sent.includes(`${s5.id}:evening`), "scheduler sends the evening lineup at 7 PM the night before");
+  ok((await lineupTick(eveningAt)).length === 0, "…and only once");
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  await reset();
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch(async (e) => { console.error(e); process.exit(1); }).finally(() => db.$disconnect());

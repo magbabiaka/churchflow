@@ -1,0 +1,16 @@
+# Runs ChurchFlow's scheduler every 10 minutes (deadlines, escalations, lineup texts,
+# scheduled messages, quiet-hours releases). Add two repo secrets:
+#   APP_URL      e.g. https://churchflow.leadrushai.co
+#   CRON_SECRET  same value as the CRON_SECRET env var in Vercel
+name: scheduler
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call /api/cron
+        run: |
+          curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.APP_URL }}/api/cron"

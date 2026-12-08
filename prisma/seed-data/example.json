@@ -1,0 +1,12 @@
+{
+  "_note": "Example seed. Copy to <slug>.private.json with real data (kept out of git), then: SEED_FILE=prisma/seed-data/<slug>.private.json npm run db:seed",
+  "organization": { "name": "Example Church", "slug": "example", "timezone": "America/New_York" },
+  "teams": [
+    { "pcoId": null, "name": "Tech", "active": true, "positions": [[null, "Audio"], [null, "Camera"], [null, "ProPresenter"]], "members": ["p1", "p2"] }
+  ],
+  "people": [
+    { "pcoId": "p1", "firstName": "Admin", "lastName": "User", "phone": "+15555550100", "email": "admin@example.com", "role": "ORG_ADMIN", "leadOf": [] },
+    { "pcoId": "p2", "firstName": "Volunteer", "lastName": "One", "phone": "+15555550101" }
+  ],
+  "services": { "name": "Sunday Service", "weekday": 0, "time": "11:00", "weeksAhead": 4, "needs": { "Tech": { "Audio": 1, "Camera": 2, "ProPresenter": 1 } } }
+}

@@ -1,0 +1,437 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { db } from "@/lib/db";
+import { canConfigureTeam, canManageTeam, requireAdmin, requireOrgAdmin, type CurrentUser } from "@/lib/auth";
+import { back, errMsg, str, strs } from "@/lib/flash";
+import { createAssignment, decidePositionRequest, publishService } from "@/lib/engine";
+import { sendInvite } from "@/lib/invites";
+import { normalizePhone } from "@/lib/util";
+import { zonedToUtc } from "@/lib/tz";
+import { sendEvening, sendMorning } from "@/lib/lineup";
+import { scopeFor, sendBroadcast } from "@/lib/broadcast";
+import { handleInbound } from "@/lib/inbound";
+import { tick } from "@/lib/scheduler";
+import type { Role } from "@prisma/client";
+
+async function audit(u: CurrentUser, action: string, detail: object) {
+  await db.auditLog.create({ data: { organizationId: u.organizationId, actorId: u.id, action, detail } });
+}
+
+const ROLES: Role[] = ["ORG_ADMIN", "TEAM_ADMIN", "TEAM_LEAD", "LEADERSHIP", "VOLUNTEER"];
+
+// ------------------------------------------------------------ people
+
+export async function savePersonAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  const ret = id ? `/admin/people/${id}` : "/admin/people";
+  const firstName = str(fd, "firstName"), lastName = str(fd, "lastName");
+  const phone = normalizePhone(str(fd, "phone"));
+  const email = str(fd, "email").toLowerCase() || null;
+  if (!firstName || !lastName) back(ret, { err: "First and last name are required." });
+  if (str(fd, "phone") && !phone) back(ret, { err: "That phone number doesn't look right." });
+  if (phone) {
+    const dup = await db.person.findFirst({ where: { organizationId: u.organizationId, phone, ...(id ? { id: { not: id } } : {}) } });
+    if (dup) back(ret, { err: `That number already belongs to ${dup.firstName} ${dup.lastName}.` });
+  }
+  let role = (str(fd, "role") || "VOLUNTEER") as Role;
+  if (!ROLES.includes(role)) role = "VOLUNTEER";
+  if (u.role !== "ORG_ADMIN" && ["ORG_ADMIN", "TEAM_ADMIN", "LEADERSHIP"].includes(role)) role = "VOLUNTEER";
+
+  if (id) {
+    const existing = await db.person.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
+    if (existing.role === "ORG_ADMIN" && role !== "ORG_ADMIN") {
+      const admins = await db.person.count({ where: { organizationId: u.organizationId, role: "ORG_ADMIN", active: true } });
+      if (admins <= 1) back(ret, { err: "You can't remove the last Org Admin." });
+    }
+    if (u.role !== "ORG_ADMIN" && existing.role !== role) back(ret, { err: "Only an Org Admin can change roles." });
+    await db.person.update({ where: { id }, data: { firstName, lastName, phone, email, role } });
+    await audit(u, "person.update", { personId: id, role });
+    back(ret, { ok: "Saved." });
+  }
+  const p = await db.person.create({ data: { organizationId: u.organizationId, firstName, lastName, phone, email, role } });
+  for (const teamId of strs(fd, "teamIds")) {
+    if (canManageTeam(u, teamId)) await db.teamMembership.create({ data: { personId: p.id, teamId } });
+  }
+  await audit(u, "person.create", { personId: p.id });
+  if (str(fd, "invite") === "on") await sendInvite(p.id);
+  back(`/admin/people/${p.id}`, { ok: `${firstName} added${str(fd, "invite") === "on" ? " and invited" : ""}.` });
+}
+
+export async function invitePersonAction(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  await sendInvite(p.id);
+  await audit(u, "person.invite", { personId: p.id });
+  back(str(fd, "return") || `/admin/people/${p.id}`, { ok: `Invite sent to ${p.firstName}. Until SMS is live, copy the link from the Outbox.` });
+}
+
+export async function inviteAllAction() {
+  const u = await requireAdmin();
+  const people = await db.person.findMany({ where: { organizationId: u.organizationId, active: true, passwordHash: null } });
+  for (const p of people) await sendInvite(p.id);
+  await audit(u, "person.inviteAll", { count: people.length });
+  back("/admin/people", { ok: `Invites sent to ${people.length} people who haven't signed in yet.` });
+}
+
+export async function setActiveAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const id = str(fd, "id");
+  const active = str(fd, "active") === "1";
+  const p = await db.person.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
+  if (!active && p.role === "ORG_ADMIN") {
+    const admins = await db.person.count({ where: { organizationId: u.organizationId, role: "ORG_ADMIN", active: true } });
+    if (admins <= 1) back(`/admin/people/${id}`, { err: "You can't deactivate the last Org Admin." });
+  }
+  if (!active) {
+    const future = await db.assignment.count({ where: { personId: id, status: { not: "DECLINED" }, service: { startsAt: { gt: new Date() } } } });
+    if (future) back(`/admin/people/${id}`, { err: `${p.firstName} is on ${future} upcoming service(s). Reassign those first.` });
+  }
+  await db.person.update({ where: { id }, data: { active } });
+  await audit(u, active ? "person.activate" : "person.deactivate", { personId: id });
+  back(`/admin/people/${id}`, { ok: active ? "Reactivated." : "Deactivated. They can no longer sign in or be scheduled." });
+}
+
+export async function saveMembershipAction(fd: FormData) {
+  const u = await requireAdmin();
+  const personId = str(fd, "personId");
+  await db.person.findFirstOrThrow({ where: { id: personId, organizationId: u.organizationId } });
+  const teams = await db.team.findMany({ where: { organizationId: u.organizationId, archivedAt: null }, include: { positions: { where: { archivedAt: null } } } });
+  const member = new Set(strs(fd, "member"));
+  const lead = new Set(strs(fd, "lead"));
+  const quals = new Set(strs(fd, "qual"));
+  for (const t of teams) {
+    if (!canManageTeam(u, t.id)) continue;
+    const isMember = member.has(t.id) || lead.has(t.id);
+    if (isMember) {
+      const canLead = u.role === "ORG_ADMIN";
+      await db.teamMembership.upsert({
+        where: { personId_teamId: { personId, teamId: t.id } },
+        update: canLead ? { isLead: lead.has(t.id) } : {},
+        create: { personId, teamId: t.id, isLead: canLead && lead.has(t.id) },
+      });
+    } else {
+      await db.teamMembership.deleteMany({ where: { personId, teamId: t.id } });
+    }
+    if (canConfigureTeam(u, t.id) || canManageTeam(u, t.id)) {
+      for (const p of t.positions) {
+        if (quals.has(p.id) && isMember) await db.qualification.upsert({ where: { personId_positionId: { personId, positionId: p.id } }, update: {}, create: { personId, positionId: p.id } });
+        else await db.qualification.deleteMany({ where: { personId, positionId: p.id } });
+      }
+    }
+  }
+  await audit(u, "person.teams", { personId, teams: [...member], leads: [...lead], quals: quals.size });
+  back(`/admin/people/${personId}`, { ok: "Teams and positions saved." });
+}
+
+export async function decidePositionRequestAction(fd: FormData) {
+  const u = await requireAdmin();
+  try {
+    await decidePositionRequest(str(fd, "id"), str(fd, "decision") === "approve", u.id);
+    back("/admin", { ok: "Done." });
+  } catch (e) { back("/admin", { err: errMsg(e) }); }
+}
+
+// ------------------------------------------------------------ teams & positions
+
+export async function saveTeamAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  const name = str(fd, "name");
+  if (!name) back("/admin/teams", { err: "Team name is required." });
+  if (id) {
+    if (!canConfigureTeam(u, id)) back("/admin/teams", { err: "You can't edit that team." });
+    await db.team.update({ where: { id }, data: { name } });
+    await audit(u, "team.rename", { teamId: id, name });
+  } else {
+    if (u.role !== "ORG_ADMIN") back("/admin/teams", { err: "Only an Org Admin can create teams." });
+    const max = await db.team.aggregate({ where: { organizationId: u.organizationId }, _max: { sortOrder: true } });
+    const t = await db.team.create({ data: { organizationId: u.organizationId, name, sortOrder: (max._max.sortOrder ?? 0) + 1 } });
+    await audit(u, "team.create", { teamId: t.id, name });
+  }
+  back("/admin/teams", { ok: "Team saved." });
+}
+
+export async function archiveTeamAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const id = str(fd, "id");
+  const restore = str(fd, "restore") === "1";
+  if (!restore) {
+    const future = await db.assignment.count({ where: { position: { teamId: id }, status: { not: "DECLINED" }, service: { startsAt: { gt: new Date() } } } });
+    if (future) back("/admin/teams", { err: `This team has ${future} upcoming assignment(s). Reassign them first.` });
+  }
+  await db.team.update({ where: { id }, data: { archivedAt: restore ? null : new Date() } });
+  await db.position.updateMany({ where: { teamId: id }, data: { archivedAt: restore ? null : new Date() } });
+  await audit(u, restore ? "team.restore" : "team.archive", { teamId: id });
+  back("/admin/teams", { ok: restore ? "Team restored." : "Team archived. History is kept." });
+}
+
+export async function deleteTeamAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const id = str(fd, "id");
+  const used = await db.assignment.count({ where: { position: { teamId: id } } });
+  if (used) back("/admin/teams", { err: "This team has serving history, so it can only be archived (not deleted)." });
+  await db.team.delete({ where: { id } });
+  await audit(u, "team.delete", { teamId: id });
+  back("/admin/teams", { ok: "Team deleted." });
+}
+
+export async function savePositionAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  const teamId = str(fd, "teamId");
+  const name = str(fd, "name");
+  const slots = Math.max(1, Math.min(20, Number(str(fd, "slots")) || 1));
+  if (!canConfigureTeam(u, teamId)) back("/admin/teams", { err: "You can't edit positions on that team." });
+  if (!name) back("/admin/teams", { err: "Position name is required." });
+  if (id) {
+    await db.position.update({ where: { id }, data: { name, slotsPerService: slots } });
+    await audit(u, "position.update", { positionId: id, name, slots });
+  } else {
+    const max = await db.position.aggregate({ where: { teamId }, _max: { sortOrder: true } });
+    const p = await db.position.create({ data: { organizationId: u.organizationId, teamId, name, slotsPerService: slots, sortOrder: (max._max.sortOrder ?? 0) + 1 } });
+    await audit(u, "position.create", { positionId: p.id, name });
+  }
+  back("/admin/teams", { ok: "Position saved." });
+}
+
+/** Delete if never used; archive if it has history; block if it has future assignments. */
+export async function removePositionAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  const restore = str(fd, "restore") === "1";
+  const p = await db.position.findFirstOrThrow({ where: { id, organizationId: u.organizationId }, include: { team: true } });
+  if (!canConfigureTeam(u, p.teamId)) back("/admin/teams", { err: "You can't edit positions on that team." });
+  if (restore) {
+    await db.position.update({ where: { id }, data: { archivedAt: null } });
+    back("/admin/teams", { ok: `${p.name} restored.` });
+  }
+  const future = await db.assignment.findMany({ where: { positionId: id, status: { not: "DECLINED" }, service: { startsAt: { gt: new Date() } } }, include: { service: true } });
+  if (future.length) back(`/admin/teams?reassign=${id}`, { err: `${p.name} has ${future.length} upcoming assignment(s). Move them to another position below, then remove it.` });
+  const history = await db.assignment.count({ where: { positionId: id } });
+  if (history) {
+    await db.position.update({ where: { id }, data: { archivedAt: new Date() } });
+    await audit(u, "position.archive", { positionId: id });
+    back("/admin/teams", { ok: `${p.name} archived — it has serving history, so we kept it for records.` });
+  }
+  await db.position.delete({ where: { id } });
+  await audit(u, "position.delete", { positionId: id });
+  back("/admin/teams", { ok: `${p.name} deleted.` });
+}
+
+export async function reassignPositionAction(fd: FormData) {
+  const u = await requireAdmin();
+  const from = str(fd, "fromPositionId");
+  const to = str(fd, "toPositionId");
+  const src = await db.position.findFirstOrThrow({ where: { id: from, organizationId: u.organizationId } });
+  const dst = await db.position.findFirstOrThrow({ where: { id: to, organizationId: u.organizationId } });
+  if (!canConfigureTeam(u, src.teamId) || !canManageTeam(u, dst.teamId)) back("/admin/teams", { err: "Not allowed." });
+  const moved = await db.assignment.updateMany({ where: { positionId: from, status: { not: "DECLINED" }, service: { startsAt: { gt: new Date() } } }, data: { positionId: to } });
+  // Make sure the moved people are qualified for the new position.
+  const people = await db.assignment.findMany({ where: { positionId: to }, select: { personId: true }, distinct: ["personId"] });
+  for (const p of people) await db.qualification.upsert({ where: { personId_positionId: { personId: p.personId, positionId: to } }, update: {}, create: { personId: p.personId, positionId: to } });
+  await audit(u, "position.reassign", { from, to, count: moved.count });
+  back("/admin/teams", { ok: `Moved ${moved.count} assignment(s) from ${src.name} to ${dst.name}. You can remove ${src.name} now.` });
+}
+
+// ------------------------------------------------------------ services
+
+export async function createServiceAction(fd: FormData) {
+  const u = await requireAdmin();
+  const tz = u.organization.timezone;
+  const name = str(fd, "name") || "Service";
+  const date = str(fd, "date");
+  const time = str(fd, "time") || "11:00";
+  if (!date) back("/admin/services", { err: "Pick a date." });
+  const repeat = Math.max(1, Math.min(12, Number(str(fd, "repeat")) || 1));
+  const copyFrom = str(fd, "copyFrom");
+  const template = copyFrom ? await db.serviceNeed.findMany({ where: { serviceId: copyFrom } }) : [];
+  let first = "";
+  for (let i = 0; i < repeat; i++) {
+    const [y, m, d] = date.split("-").map(Number);
+    const ds = new Date(Date.UTC(y, m - 1, d + 7 * i)).toISOString().slice(0, 10);
+    const s = await db.service.create({ data: { organizationId: u.organizationId, name, startsAt: zonedToUtc(ds, time, tz), notes: str(fd, "notes") || null } });
+    for (const n of template) await db.serviceNeed.create({ data: { serviceId: s.id, positionId: n.positionId, count: n.count } });
+    if (!first) first = s.id;
+  }
+  await audit(u, "service.create", { name, date, repeat });
+  back(repeat === 1 ? `/admin/services/${first}` : "/admin/services", { ok: repeat === 1 ? "Service created. Set the positions it needs, then assign people." : `${repeat} weekly services created.` });
+}
+
+export async function deleteServiceAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const id = str(fd, "id");
+  const s = await db.service.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
+  if (s.publishedAt) back(`/admin/services/${id}`, { err: "This service is published — people have been notified. Remove assignments first if you really need to cancel it." });
+  await db.service.delete({ where: { id } });
+  await audit(u, "service.delete", { serviceId: id });
+  back("/admin/services", { ok: "Service deleted." });
+}
+
+export async function saveNeedsAction(fd: FormData) {
+  const u = await requireAdmin();
+  const serviceId = str(fd, "serviceId");
+  await db.service.findFirstOrThrow({ where: { id: serviceId, organizationId: u.organizationId } });
+  const positions = await db.position.findMany({ where: { organizationId: u.organizationId, archivedAt: null } });
+  for (const p of positions) {
+    if (!canManageTeam(u, p.teamId)) continue;
+    const raw = fd.get(`need_${p.id}`);
+    if (raw === null) continue;
+    const count = Math.max(0, Math.min(20, Number(raw) || 0));
+    if (count === 0) await db.serviceNeed.deleteMany({ where: { serviceId, positionId: p.id } });
+    else await db.serviceNeed.upsert({ where: { serviceId_positionId: { serviceId, positionId: p.id } }, update: { count }, create: { serviceId, positionId: p.id, count } });
+  }
+  back(`/admin/services/${serviceId}`, { ok: "Positions needed saved." });
+}
+
+export async function assignAction(fd: FormData) {
+  const u = await requireAdmin();
+  const serviceId = str(fd, "serviceId");
+  const positionId = str(fd, "positionId");
+  const personId = str(fd, "personId");
+  const ret = `/admin/services/${serviceId}`;
+  const pos = await db.position.findFirstOrThrow({ where: { id: positionId, organizationId: u.organizationId } });
+  if (!canManageTeam(u, pos.teamId)) back(ret, { err: "You can't schedule that team." });
+  if (!personId) back(ret, { err: "Pick someone." });
+  try {
+    await createAssignment({ orgId: u.organizationId, serviceId, positionId, personId, actorId: u.id, force: str(fd, "force") === "1" });
+    back(ret, { ok: "Assigned." });
+  } catch (e) { back(ret, { err: errMsg(e) }); }
+}
+
+export async function removeAssignmentAction(fd: FormData) {
+  const u = await requireAdmin();
+  const a = await db.assignment.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId }, include: { service: true, position: true, person: true } });
+  if (!canManageTeam(u, a.position.teamId)) back(`/admin/services/${a.serviceId}`, { err: "Not allowed." });
+  await db.assignment.update({ where: { id: a.id }, data: { status: "DECLINED", endedReason: "removed" } });
+  await db.swapRequest.updateMany({ where: { OR: [{ fromAssignmentId: a.id }, { toAssignmentId: a.id }], status: "PENDING" }, data: { status: "CANCELLED" } });
+  if (a.service.publishedAt && a.notifiedAt) {
+    const { notify } = await import("@/lib/messaging");
+    const { fmtService } = await import("@/lib/tz");
+    await notify({ org: u.organization, person: a.person, kind: "assignment", sms: `${u.organization.smsPrefix}: You've been taken off ${a.position.name} – ${fmtService(a.service.startsAt, u.organization.timezone)}. No action needed.` });
+  }
+  await audit(u, "assignment.remove", { assignmentId: a.id });
+  back(`/admin/services/${a.serviceId}`, { ok: `${a.person.firstName} removed from ${a.position.name}.` });
+}
+
+export async function markAcceptedAction(fd: FormData) {
+  const u = await requireAdmin();
+  const a = await db.assignment.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId }, include: { position: true } });
+  if (!canManageTeam(u, a.position.teamId)) back(`/admin/services/${a.serviceId}`, { err: "Not allowed." });
+  await db.assignment.update({ where: { id: a.id }, data: { status: "ACCEPTED", respondedAt: new Date(), declineRequestedAt: null, declineDeadline: null } });
+  await db.swapRequest.updateMany({ where: { fromAssignmentId: a.id, status: "PENDING", type: "COVER" }, data: { status: "CANCELLED" } });
+  await audit(u, "assignment.override.accept", { assignmentId: a.id });
+  back(`/admin/services/${a.serviceId}`, { ok: "Marked as confirmed." });
+}
+
+export async function publishAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  await db.service.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
+  await publishService(id, u.id);
+  back(`/admin/services/${id}`, { ok: "Published. Everyone assigned has been asked to confirm." });
+}
+
+export async function sendLineupNowAction(fd: FormData) {
+  const u = await requireAdmin();
+  const id = str(fd, "id");
+  await db.service.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
+  const r = str(fd, "kind") === "morning" ? await sendMorning(id) : await sendEvening(id);
+  await audit(u, "lineup.manual", { serviceId: id, kind: str(fd, "kind") });
+  back(`/admin/services/${id}`, { ok: `Lineup sent to ${r.recipients} people.` });
+}
+
+// ------------------------------------------------------------ messages
+
+export async function draftBroadcastAction(fd: FormData) {
+  const u = await requireAdmin();
+  const tz = u.organization.timezone;
+  const body = str(fd, "body");
+  if (!body) back("/admin/messages", { err: "Write a message first." });
+  const audience = {
+    all: str(fd, "all") === "on",
+    teamIds: strs(fd, "teamIds"),
+    positionIds: strs(fd, "positionIds"),
+    serviceId: str(fd, "serviceId") || undefined,
+    personIds: strs(fd, "personIds"),
+  };
+  const meetingDate = str(fd, "meetingDate"), meetingTime = str(fd, "meetingTime");
+  const meetingAt = meetingDate ? zonedToUtc(meetingDate, meetingTime || "19:00", tz) : null;
+  const sendDate = str(fd, "sendDate"), sendTime = str(fd, "sendTime");
+  const scheduledAt = str(fd, "when") === "later" && sendDate ? zonedToUtc(sendDate, sendTime || "09:00", tz) : null;
+  const b = await db.broadcast.create({
+    data: {
+      organizationId: u.organizationId, authorId: u.id, body, channel: (str(fd, "channel") || "SMS") as "SMS" | "EMAIL" | "BOTH",
+      audience, meetingTitle: str(fd, "meetingTitle") || null, meetingAt, meetingUrl: str(fd, "meetingUrl") || null,
+      reminderMins: str(fd, "reminder") ? Number(str(fd, "reminder")) : null, urgent: str(fd, "urgent") === "on", scheduledAt,
+    },
+  });
+  redirect(`/admin/messages/${b.id}`);
+}
+
+export async function sendBroadcastAction(fd: FormData) {
+  const u = await requireAdmin();
+  const b = await db.broadcast.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId, authorId: u.id } });
+  if (b.status !== "DRAFT") back(`/admin/messages/${b.id}`, { err: "Already sent or scheduled." });
+  if (b.scheduledAt && b.scheduledAt > new Date()) {
+    await db.broadcast.update({ where: { id: b.id }, data: { status: "SCHEDULED" } });
+    await audit(u, "broadcast.schedule", { broadcastId: b.id });
+    back("/admin/messages", { ok: "Scheduled." });
+  }
+  const n = await sendBroadcast(b.id, await scopeFor(u.id));
+  await audit(u, "broadcast.send", { broadcastId: b.id, recipients: n });
+  back("/admin/messages", { ok: `Sent to ${n} people.` });
+}
+
+export async function cancelBroadcastAction(fd: FormData) {
+  const u = await requireAdmin();
+  await db.broadcast.deleteMany({ where: { id: str(fd, "id"), organizationId: u.organizationId, status: { in: ["DRAFT", "SCHEDULED"] } } });
+  back("/admin/messages", { ok: "Cancelled." });
+}
+
+// ------------------------------------------------------------ outbox tools (beta)
+
+export async function simulateReplyAction(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirstOrThrow({ where: { id: str(fd, "personId"), organizationId: u.organizationId } });
+  if (!p.phone) back("/admin/outbox", { err: `${p.firstName} has no phone number.` });
+  const reply = await handleInbound(p.phone, str(fd, "body"));
+  back("/admin/outbox", { ok: `Simulated “${str(fd, "body")}” from ${p.firstName}. App replied: ${reply}` });
+}
+
+export async function runTickAction() {
+  const u = await requireAdmin();
+  const r = await tick();
+  await audit(u, "scheduler.manual", r);
+  back("/admin/outbox", { ok: `Scheduler ran: ${r.deadlines.escalated} escalated, ${r.lineups.length} lineup(s), ${r.broadcasts.sent} broadcast(s), ${r.deferred} deferred text(s) released.` });
+}
+
+// ------------------------------------------------------------ settings
+
+export async function saveSettingsAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const hex = (v: string, d: string) => (/^#[0-9a-fA-F]{6}$/.test(v) ? v : d);
+  const hr = (v: string, d: number) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 23 ? n : d; };
+  const o = u.organization;
+  await db.organization.update({
+    where: { id: o.id },
+    data: {
+      name: str(fd, "name") || o.name,
+      smsPrefix: str(fd, "smsPrefix") || o.smsPrefix,
+      primaryColor: hex(str(fd, "primaryColor"), o.primaryColor),
+      tintColor: hex(str(fd, "tintColor"), o.tintColor),
+      accentColor: hex(str(fd, "accentColor"), o.accentColor),
+      logoUrl: str(fd, "logoUrl") || o.logoUrl,
+      iconUrl: str(fd, "iconUrl") || o.iconUrl,
+      lineupEveningHour: hr(str(fd, "lineupEveningHour"), o.lineupEveningHour),
+      lineupMorningHour: hr(str(fd, "lineupMorningHour"), o.lineupMorningHour),
+      quietStartHour: hr(str(fd, "quietStartHour"), o.quietStartHour),
+      quietEndHour: hr(str(fd, "quietEndHour"), o.quietEndHour),
+      leadSwapSms: str(fd, "leadSwapSms") === "on",
+      morningReminderIfSame: str(fd, "morningReminderIfSame") === "on",
+    },
+  });
+  await audit(u, "settings.update", {});
+  back("/admin/settings", { ok: "Settings saved." });
+}

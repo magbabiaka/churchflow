@@ -1,0 +1,42 @@
+import Link from "next/link";
+import { db } from "@/lib/db";
+import { requireUser } from "@/lib/auth";
+import { fmtLong } from "@/lib/tz";
+import { Empty } from "@/components/ui";
+
+export default async function Services() {
+  const u = await requireUser();
+  const tz = u.organization.timezone;
+  const services = await db.service.findMany({
+    where: { organizationId: u.organizationId, startsAt: { gt: new Date() } },
+    include: { assignments: { where: { status: { not: "DECLINED" } } }, needs: true },
+    orderBy: { startsAt: "asc" },
+    take: 20,
+  });
+  return (
+    <main className="narrow">
+      <div className="page-head"><h1>Upcoming services</h1></div>
+      <div className="card">
+        {services.length === 0 ? <Empty>No upcoming services yet.</Empty> : (
+          <ul className="list">
+            {services.map((s) => {
+              const need = s.needs.reduce((n, x) => n + x.count, 0);
+              const confirmed = s.assignments.filter((a) => a.status === "ACCEPTED" && !a.declineRequestedAt).length;
+              const mine = s.assignments.some((a) => a.personId === u.id);
+              return (
+                <li key={s.id}>
+                  <div className="grow">
+                    <Link href={`/services/${s.id}`}><strong>{s.name}</strong></Link>
+                    <div className="muted">{fmtLong(s.startsAt, tz)}</div>
+                  </div>
+                  {mine && <span className="badge">You&apos;re serving</span>}
+                  <span className={`badge ${need && confirmed >= need ? "ok" : "warn"}`}>{confirmed}/{Math.max(need, s.assignments.length)} confirmed</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </main>
+  );
+}

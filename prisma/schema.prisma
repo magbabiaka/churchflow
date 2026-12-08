@@ -1,0 +1,355 @@
+// ChurchFlow — multi-tenant from day one. Every business table carries organizationId.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ORG_ADMIN
+  TEAM_ADMIN
+  TEAM_LEAD
+  LEADERSHIP
+  VOLUNTEER
+}
+
+enum AssignmentStatus {
+  PENDING   // asked, no answer yet
+  ACCEPTED  // confirmed
+  DECLINED  // off the roster (replaced, released, or escalated)
+}
+
+enum SwapType {
+  COVER
+  TRADE
+}
+
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
+enum Channel {
+  SMS
+  EMAIL
+  BOTH
+}
+
+model Organization {
+  id                     String   @id @default(cuid())
+  name                   String
+  slug                   String   @unique
+  timezone               String   @default("America/New_York")
+  logoUrl                String   @default("/brand/tkca-logo-full.png")
+  iconUrl                String   @default("/brand/tkca-icon-512.png")
+  primaryColor           String   @default("#24417C")
+  tintColor              String   @default("#EEF2F9")
+  accentColor            String   @default("#AF2326")
+  smsPrefix              String   @default("TKCA Tech")
+  lineupEveningHour      Int      @default(19)
+  lineupMorningHour      Int      @default(7)
+  quietStartHour         Int      @default(21)
+  quietEndHour           Int      @default(7)
+  leadSwapSms            Boolean  @default(false)
+  morningReminderIfSame  Boolean  @default(true)
+  createdAt              DateTime @default(now())
+
+  people      Person[]
+  teams       Team[]
+  positions   Position[]
+  services    Service[]
+  assignments Assignment[]
+  swaps       SwapRequest[]
+  messages    Message[]
+  broadcasts  Broadcast[]
+  audit       AuditLog[]
+}
+
+model Person {
+  id               String    @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  firstName        String
+  lastName         String
+  email            String?
+  phone            String?   // E.164
+  passwordHash     String?
+  role             Role      @default(VOLUNTEER)
+  active           Boolean   @default(true)
+  smsOptOutAt      DateTime?
+  smsConsentSource String?   @default("Existing TKCA opt-in")
+  pcoId            String?
+  pendingPhone     String?
+  phoneCode        String?
+  phoneCodeExpires DateTime?
+  lastLoginAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  memberships      TeamMembership[]
+  qualifications   Qualification[]
+  assignments      Assignment[]
+  blockouts        Blockout[]
+  invites          Invite[]
+  swapsReceived    SwapRequest[]   @relation("SwapTarget")
+  swapsSent        SwapRequest[]   @relation("SwapRequester")
+  positionRequests PositionRequest[]
+  notifications    Notification[]
+
+  @@unique([organizationId, phone])
+  @@index([organizationId])
+}
+
+model Team {
+  id             String    @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  pcoId          String?
+  sortOrder      Int       @default(0)
+  archivedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  positions      Position[]
+  memberships    TeamMembership[]
+
+  @@index([organizationId])
+}
+
+// Membership in a team. isLead = this person leads/admins the team (scope for TEAM_ADMIN / TEAM_LEAD).
+model TeamMembership {
+  id       String  @id @default(cuid())
+  personId String
+  person   Person  @relation(fields: [personId], references: [id], onDelete: Cascade)
+  teamId   String
+  team     Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  isLead   Boolean @default(false)
+
+  @@unique([personId, teamId])
+}
+
+model Position {
+  id              String    @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  teamId          String
+  team            Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  name            String
+  pcoId           String?
+  slotsPerService Int       @default(1)
+  sortOrder       Int       @default(0)
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  qualifications  Qualification[]
+  assignments     Assignment[]
+  requests        PositionRequest[]
+  needs           ServiceNeed[]
+
+  @@index([organizationId])
+}
+
+model Qualification {
+  id         String   @id @default(cuid())
+  personId   String
+  person     Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  positionId String
+  position   Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, positionId])
+}
+
+model PositionRequest {
+  id         String        @id @default(cuid())
+  personId   String
+  person     Person        @relation(fields: [personId], references: [id], onDelete: Cascade)
+  positionId String
+  position   Position      @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  status     RequestStatus @default(PENDING)
+  refCode    String
+  createdAt  DateTime      @default(now())
+}
+
+model Service {
+  id             String    @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  startsAt       DateTime
+  notes          String?
+  publishedAt    DateTime?
+  createdAt      DateTime  @default(now())
+
+  assignments    Assignment[]
+  needs          ServiceNeed[]
+  snapshots      LineupSnapshot[]
+
+  @@index([organizationId, startsAt])
+}
+
+// How many people a service needs in each position (drives "Open" slots).
+model ServiceNeed {
+  id         String   @id @default(cuid())
+  serviceId  String
+  service    Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  positionId String
+  position   Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  count      Int      @default(1)
+
+  @@unique([serviceId, positionId])
+}
+
+model Assignment {
+  id                 String           @id @default(cuid())
+  organizationId     String
+  organization       Organization     @relation(fields: [organizationId], references: [id])
+  serviceId          String
+  service            Service          @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  positionId         String
+  position           Position         @relation(fields: [positionId], references: [id])
+  personId           String
+  person             Person           @relation(fields: [personId], references: [id])
+  status             AssignmentStatus @default(PENDING)
+  refCode            String
+  notifiedAt         DateTime?
+  respondedAt        DateTime?
+  declineRequestedAt DateTime?        // said NO / took time off — still on roster until a backup accepts
+  declineDeadline    DateTime?
+  escalatedAt        DateTime?
+  remindedAt         DateTime?
+  noResponseAlertAt  DateTime?
+  endedReason        String?          // "covered", "traded", "escalated", "removed"
+  createdAt          DateTime         @default(now())
+
+  swapsFrom          SwapRequest[]    @relation("SwapFrom")
+  swapsTo            SwapRequest[]    @relation("SwapTo")
+
+  @@index([organizationId, serviceId])
+  @@index([personId])
+}
+
+model SwapRequest {
+  id               String        @id @default(cuid())
+  organizationId   String
+  organization     Organization  @relation(fields: [organizationId], references: [id])
+  type             SwapType
+  fromAssignmentId String
+  fromAssignment   Assignment    @relation("SwapFrom", fields: [fromAssignmentId], references: [id], onDelete: Cascade)
+  toAssignmentId   String?       // trade only
+  toAssignment     Assignment?   @relation("SwapTo", fields: [toAssignmentId], references: [id], onDelete: Cascade)
+  requesterId      String
+  requester        Person        @relation("SwapRequester", fields: [requesterId], references: [id])
+  targetPersonId   String
+  targetPerson     Person        @relation("SwapTarget", fields: [targetPersonId], references: [id])
+  status           RequestStatus @default(PENDING)
+  refCode          String
+  expiresAt        DateTime
+  respondedAt      DateTime?
+  createdAt        DateTime      @default(now())
+
+  @@index([organizationId, status])
+}
+
+model Blockout {
+  id        String   @id @default(cuid())
+  personId  String
+  person    Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  startDate String?  // YYYY-MM-DD (one-off / range)
+  endDate   String?
+  weekday   Int?     // 0=Sun..6=Sat for recurring
+  nthWeek   Int?     // 1..5 => "1st Sunday"; null => every week
+  note      String?  // visible to leads only
+  createdAt DateTime @default(now())
+}
+
+model Invite {
+  id        String    @id @default(cuid())
+  personId  String
+  person    Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  channel   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model Message {
+  id             String    @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  personId       String?
+  channel        String    // SMS | EMAIL
+  direction      String    @default("OUT")
+  to             String
+  subject        String?
+  body           String
+  kind           String    // assignment, backup, swap, lineup, broadcast, invite, escalation, ...
+  status         String    // LOGGED | QUEUED | SENT | DELIVERED | FAILED | SKIPPED
+  providerId     String?   @unique
+  error          String?
+  broadcastId    String?
+  sendAfter      DateTime? // quiet-hours deferral
+  createdAt      DateTime  @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([status, sendAfter])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  personId  String
+  person    Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  text      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model Broadcast {
+  id             String    @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  authorId       String
+  body           String
+  channel        Channel
+  audience       Json
+  meetingTitle   String?
+  meetingAt      DateTime?
+  meetingUrl     String?
+  reminderMins   Int?
+  reminderSentAt DateTime?
+  urgent         Boolean   @default(false)
+  scheduledAt    DateTime?
+  sentAt         DateTime?
+  status         String    @default("DRAFT") // DRAFT | SCHEDULED | SENT
+  recipientCount Int       @default(0)
+  createdAt      DateTime  @default(now())
+}
+
+model LineupSnapshot {
+  id        String   @id @default(cuid())
+  serviceId String
+  service   Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  kind      String   // PUBLISHED | EVENING | MORNING
+  roster    Json
+  sentAt    DateTime @default(now())
+
+  @@index([serviceId, sentAt])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  actorId        String?
+  action         String
+  detail         Json?
+  createdAt      DateTime @default(now())
+}
