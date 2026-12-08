@@ -31,7 +31,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<Re
             <Link href="/forgot">First time, or forgot your password? Get a sign-in link</Link>
           </p>
         </div>
-        <p className="footer">ChurchFlow · Powered by LeadRushAI</p>
+        <p className="footer"><Link href="/privacy">Privacy Policy</Link> · <Link href="/sms-terms">SMS Terms</Link><br />ChurchFlow · Powered by LeadRushAI</p>
       </div>
     </div>
   );
