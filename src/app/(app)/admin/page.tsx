@@ -5,6 +5,7 @@ import { fmtService, fmtShort } from "@/lib/tz";
 import { buildRoster } from "@/lib/lineup";
 import { DateBlock, Empty, Flash } from "@/components/ui";
 import { decidePositionRequestAction } from "@/app/actions/admin";
+import { rotationInsights } from "@/lib/insights";
 
 export default async function AdminHome({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
@@ -23,6 +24,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
     db.person.count({ where: { organizationId: org.id, active: true, passwordHash: null } }),
   ]);
 
+  const growth = await rotationInsights(org.id, { teamIds: u.role === "ORG_ADMIN" ? null : u.leadTeamIds });
   const health = await Promise.all(services.map(async (s) => {
     const r = await buildRoster(s.id);
     const need = r.positions.reduce((n, p) => n + Math.max(p.need, p.people.length), 0);
@@ -76,6 +78,15 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
           )}
         </section>
       </div>
+
+      {(growth.insights.length > 0 || growth.thin.length > 0) && (
+        <section className="card tint">
+          <div className="spread">
+            <div><strong>{growth.insights.length} {growth.insights.length === 1 ? "person keeps" : "people keep"} getting the same role</strong> <span className="muted">· {growth.thin.length} position{growth.thin.length === 1 ? " has" : "s have"} 2 or fewer trained</span></div>
+            <Link className="btn sm" href="/admin/insights">See suggestions</Link>
+          </div>
+        </section>
+      )}
 
       {posReqs.length > 0 && (
         <section className="card">

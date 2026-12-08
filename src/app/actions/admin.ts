@@ -634,3 +634,39 @@ export async function updateServiceDetailsAction(fd: FormData) {
   await audit(u, "service.update", { serviceId: s.id });
   back(`/admin/services/${s.id}`, { ok: "Details saved." });
 }
+
+// ------------------------------------------------------------ growth & rotation insights
+
+export async function offerPositionAction(fd: FormData) {
+  const u = await requireAdmin();
+  const person = await db.person.findFirstOrThrow({ where: { id: str(fd, "personId"), organizationId: u.organizationId } });
+  const pos = await db.position.findFirstOrThrow({ where: { id: str(fd, "positionId"), organizationId: u.organizationId } });
+  if (person.id === u.id) back("/admin/insights", { err: "That's you." });
+  const { getOrCreateConversation, postMessage } = await import("@/lib/chat");
+  const c = await getOrCreateConversation(u.organizationId, u.id, person.id);
+  await postMessage(c.id, u.id, str(fd, "message") || `Hi ${person.firstName}, would you like to try ${pos.name}? I can pair you with someone for a service or two so you can learn it. Let me know here.`);
+  await audit(u, "insight.offer", { personId: person.id, positionId: pos.id });
+  back("/admin/insights", { ok: `Offer sent to ${person.firstName} in Messages. Approve them for ${pos.name} once they're ready.` });
+}
+
+export async function approvePositionAction(fd: FormData) {
+  const u = await requireAdmin();
+  const person = await db.person.findFirstOrThrow({ where: { id: str(fd, "personId"), organizationId: u.organizationId } });
+  const pos = await db.position.findFirstOrThrow({ where: { id: str(fd, "positionId"), organizationId: u.organizationId } });
+  if (!canManageTeam(u, pos.teamId)) back("/admin/insights", { err: "You can't approve positions on that team." });
+  await db.qualification.upsert({ where: { personId_positionId: { personId: person.id, positionId: pos.id } }, update: {}, create: { personId: person.id, positionId: pos.id } });
+  await db.teamMembership.upsert({ where: { personId_teamId: { personId: person.id, teamId: pos.teamId } }, update: {}, create: { personId: person.id, teamId: pos.teamId } });
+  const { notify } = await import("@/lib/messaging");
+  await notify({ org: u.organization, person, kind: "position-request", sms: `${u.organization.smsPrefix}: Good news, ${person.firstName} — you're now approved to serve as ${pos.name}. Thank you for growing with the team!` });
+  await audit(u, "insight.approve", { personId: person.id, positionId: pos.id });
+  back("/admin/insights", { ok: `${person.firstName} is approved for ${pos.name} and can now be scheduled there.` });
+}
+
+export async function dismissInsightAction(fd: FormData) {
+  const u = await requireAdmin();
+  const personId = str(fd, "personId"), positionId = str(fd, "positionId");
+  await db.person.findFirstOrThrow({ where: { id: personId, organizationId: u.organizationId } });
+  const until = new Date(Date.now() + 60 * 24 * 3600 * 1000);
+  await db.insightDismissal.upsert({ where: { personId_positionId: { personId, positionId } }, update: { until }, create: { personId, positionId, until } });
+  back("/admin/insights", { ok: "Hidden for 60 days." });
+}

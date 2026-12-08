@@ -14,6 +14,7 @@ import { buildRoster, diffRosters, sendEvening, sendMorning, lineupTick } from "
 import { resolveAudience } from "../src/lib/broadcast";
 import { availabilityTick, submitAvailability, nextMonthKey, monthKey } from "../src/lib/availability";
 import { generateSeries } from "../src/lib/series";
+import { rotationInsights } from "../src/lib/insights";
 import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
 import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
 
@@ -36,6 +37,7 @@ async function reset() {
   await db.assignment.deleteMany({ where });
   await db.service.deleteMany({ where });
   await db.serviceSeries.deleteMany({ where });
+  await db.insightDismissal.deleteMany({ where: { personId: { in: (await db.person.findMany({ where, select: { id: true } })).map((p) => p.id) } } });
   await db.position.deleteMany({ where });
   await db.team.deleteMany({ where });
   await db.person.deleteMany({ where });
@@ -258,6 +260,19 @@ async function main() {
   await db.seriesSkip.create({ data: { seriesId: wk.id, date: localDate(wkSvcs[0].startsAt, tz) } });
   await db.service.delete({ where: { id: wkSvcs[0].id } });
   ok((await generateSeries(org)) === 0, "a deleted date stays deleted");
+
+  console.log("\n15. Growth & rotation insights");
+  for (let w = 1; w <= 5; w++) {
+    const past = await db.service.create({ data: { organizationId: org.id, name: "Past Sunday", startsAt: new Date(Date.now() - w * 7 * 24 * H), publishedAt: new Date() } });
+    await db.assignment.create({ data: { organizationId: org.id, serviceId: past.id, positionId: audio.id, personId: ada.id, status: "ACCEPTED", refCode: "9" + w + "00" } });
+  }
+  const ins = await rotationInsights(org.id);
+  const adaIns = ins.insights.find((x) => x.person.id === ada.id);
+  ok(!!adaIns && adaIns.topPosition === "Audio" && adaIns.streak >= 4, `Ada flagged: Audio ${adaIns?.topCount}/${adaIns?.total}, ${adaIns?.streak} in a row`);
+  ok(!!adaIns?.suggestions.some((x) => x.name === "Camera" && x.kind === "trained"), "suggests Camera (already trained, not used)");
+  ok(!ins.insights.some((x) => x.person.id === joy.id), "people with little history aren't flagged");
+  await db.insightDismissal.create({ data: { personId: ada.id, positionId: camera.id, until: new Date(Date.now() + 60 * 24 * H) } });
+  ok(!(await rotationInsights(org.id)).insights.find((x) => x.person.id === ada.id)?.suggestions.some((x) => x.name === "Camera"), "'Not now' hides the suggestion");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();

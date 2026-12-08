@@ -542,3 +542,14 @@ model SeriesSkip {
 
   @@unique([seriesId, date])
 }
+
+// An admin chose "Not now" for a growth suggestion (hidden until `until`).
+model InsightDismissal {
+  id         String   @id @default(cuid())
+  personId   String
+  positionId String
+  until      DateTime
+  createdAt  DateTime @default(now())
+
+  @@unique([personId, positionId])
+}

@@ -70,6 +70,7 @@ export function AdminNav({ orgAdmin }: { orgAdmin: boolean }) {
     { href: "/admin/people", label: "People" },
     { href: "/admin/serving", label: "Who serves where" },
     { href: "/admin/availability", label: "Availability" },
+    { href: "/admin/insights", label: "Growth" },
     { href: "/admin/teams", label: "Positions" },
     { href: "/admin/messages", label: "Messages" },
     { href: "/admin/outbox", label: "Outbox" },

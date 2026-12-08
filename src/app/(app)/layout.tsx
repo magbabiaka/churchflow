@@ -20,7 +20,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <Link href="/" className="brand">
             <img src={org.iconUrl} alt="" />
             <span>
-              {org.slug === "tkca" ? "The King's Court" : org.name}
+              {org.name}
               <small>ChurchFlow · Serve</small>
             </span>
           </Link>

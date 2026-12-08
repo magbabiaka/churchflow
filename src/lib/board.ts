@@ -4,6 +4,7 @@
 import { db } from "./db";
 import { blockoutCovers, createAssignment } from "./engine";
 import { localDate } from "./tz";
+import { recentSamePosition } from "./insights";
 import type { Organization, Person } from "@prisma/client";
 
 const HOUR = 3600 * 1000;
@@ -66,7 +67,7 @@ export async function loadBoard(org: Organization, opts: { serviceIds?: string[]
 
 /**
  * Fill every open slot in the given services with available, qualified people —
- * least-scheduled first, avoiding the same person on back-to-back services when possible.
+ * least-scheduled first, avoiding back-to-back services and people stuck in the same role when possible.
  * Only touches DRAFT (unpublished) services so nothing is texted until the admin publishes.
  */
 export async function autoFill(org: Organization, serviceIds: string[], actorId: string, teamIds: string[] | null) {
@@ -80,9 +81,12 @@ export async function autoFill(org: Organization, serviceIds: string[], actorId:
       const cell = board.cells.get(`${id}:${p.id}`)!;
       let open = cell.need - cell.people.length;
       const taken = new Set<string>();
+      // Rotation: avoid back-to-back weeks, then people who keep doing this same role, then the least scheduled.
+      const same = new Map<string, number>();
+      for (const c of cell.available) same.set(c.id, await recentSamePosition(c.id, p.id));
       const candidates = [...cell.available].sort((a, b) => {
         const weekGap = (x: Person) => (lastServed.has(x.id) && s.startsAt.getTime() - lastServed.get(x.id)! < 8 * 24 * HOUR ? 1 : 0);
-        return weekGap(a) - weekGap(b) || board.loadCount(a.id) - board.loadCount(b.id);
+        return weekGap(a) - weekGap(b) || (same.get(a.id)! >= 3 ? 1 : 0) - (same.get(b.id)! >= 3 ? 1 : 0) || board.loadCount(a.id) - board.loadCount(b.id);
       });
       for (const person of candidates) {
         if (open <= 0) break;
