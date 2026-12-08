@@ -65,6 +65,7 @@ export function AdminNav({ orgAdmin }: { orgAdmin: boolean }) {
     { href: "/admin/teams", label: "Teams & Positions" },
     { href: "/admin/messages", label: "Messages" },
     { href: "/admin/outbox", label: "Outbox" },
+    ...(orgAdmin ? [{ href: "/admin/testing", label: "Beta testing" }] : []),
     ...(orgAdmin ? [{ href: "/admin/settings", label: "Settings" }, { href: "/admin/audit", label: "Audit log" }] : []),
   ];
   return (

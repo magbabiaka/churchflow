@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { BottomTabs, TopNav } from "@/components/Nav";
+import { TesterBar } from "@/components/TesterBar";
+import { activeRound } from "@/lib/testing";
 import { isAdmin, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 
@@ -7,6 +9,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const u = await requireUser();
   const org = u.organization;
   const unread = await db.notification.count({ where: { personId: u.id, readAt: null } });
+  const testing = (u.isTester || isAdmin(u)) && !!(await activeRound(org.id));
   const theme = { "--primary": org.primaryColor, "--tint": org.tintColor, "--accent": org.accentColor } as React.CSSProperties;
   return (
     <div style={theme}>
@@ -23,6 +26,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </div>
       </header>
       {children}
+      {testing && <TesterBar />}
       <BottomTabs />
       <p className="footer" style={{ paddingBottom: 90 }}>ChurchFlow · Powered by LeadRushAI</p>
     </div>

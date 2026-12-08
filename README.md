@@ -61,9 +61,9 @@ npm run test:flow             # 40-check end-to-end test of the scheduling engin
    ```bash
    DATABASE_URL="<neon url>" npx prisma db push
    DATABASE_URL="<neon url>" SEED_FILE=prisma/seed-data/tkca.private.json npm run db:seed
-   DATABASE_URL="<neon url>" APP_URL="https://churchflow.leadrushai.co" npm run invite -- 4045933944
+   DATABASE_URL="<neon url>" APP_URL="https://churchflow.rccgtkca.org" npm run invite -- 4045933944
    ```
-5. **Domain:** Vercel → Settings → Domains → `churchflow.leadrushai.co`, then add the CNAME it shows you at your DNS host.
+5. **Domain:** Vercel → Settings → Domains → add `churchflow.rccgtkca.org`. Vercel shows a CNAME record (`churchflow` → `cname.vercel-dns.com`, or the exact value it displays). Add it wherever **rccgtkca.org**'s DNS is managed (the church website's domain host). HTTPS is issued automatically once DNS resolves.
 6. **Scheduler:** in the GitHub repo, go to Settings → Secrets → Actions and add `APP_URL` and `CRON_SECRET`. The included workflow calls `/api/cron` every 10 minutes. (`vercel.json` also has a daily Vercel Cron as a backup, which is all the Vercel Hobby plan allows.)
 
 ### Turn on SMS (after A2P 10DLC approval)
@@ -72,12 +72,24 @@ Until then, the app runs in **beta mode**: every text is saved to **Admin → Ou
 
 1. Register the A2P 10DLC Brand (TKCA's legal name + EIN) and a **mixed-use** Campaign (scheduling notifications + team announcements). Sample messages are in PRD §6.4.4.
 2. Create a Twilio **Messaging Service**, add the number to its sender pool, and attach it to the approved campaign.
-3. In the Messaging Service → Integration, set **Incoming messages** to the webhook `https://churchflow.leadrushai.co/api/sms/inbound`.
+3. In the Messaging Service → Integration, set **Incoming messages** to the webhook `https://churchflow.rccgtkca.org/api/sms/inbound`.
 4. Add the Vercel env vars `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID`, then redeploy. Settings will show SMS as **Live**.
 
 Every inbound and status webhook is checked against Twilio's signature, so `APP_URL` must exactly match the public URL.
 
 ---
+
+## Beta testing (built in)
+
+**Admin → Beta testing → Create round** sets up everything testers need:
+- **One shareable link** (`/join/<code>`). Testers sign themselves up with name, mobile and password, and agree to test texts.
+- A **Beta Practice** team (Audio, Camera, ProPresenter), **3 Saturday practice services**, and **Sam (Practice Bot)**, who always says yes to cover/trade requests and asks each new tester to cover once. Practice services never touch real TKCA rosters, and their lineups never go to Leadership.
+- A guided **11-task checklist** (the testing criteria). Each task has steps, what should happen, *Worked / Problem / Stuck / Skipped*, a 1–5 ease rating, and comments (required when something goes wrong). **Time on task** is measured automatically from when the task is opened to when it's submitted. Device and timestamps are recorded.
+- **My texts**: until real SMS is live, testers see the texts the app would have sent them and can reply YES/NO as if by text.
+- **Report a problem** from any page (the page and device are captured automatically).
+- **Final survey**: 5 ratings, NPS, ChurchFlow vs Planning Center, and 4 open questions.
+- **Results dashboard**: pass rate, ease and median time per task, tester progress, comments, survey averages, NPS, and bug triage.
+- **Export**: everything as JSON, or tasks/survey/bugs as CSV, all with timestamps.
 
 ## How it fits together
 
@@ -88,6 +100,8 @@ src/lib/inbound.ts    YES/NO/STOP parsing + matching replies to the right reques
 src/lib/broadcast.ts  audiences, meeting template + .ics, scheduling, reminders
 src/lib/messaging.ts  Twilio + Resend, outbox log, quiet-hours deferral, signature check
 src/lib/scheduler.ts  one idempotent tick (called by /api/cron)
+src/lib/testing.ts    beta test criteria (tasks + survey), practice sandbox, practice bot
+src/lib/testing-report.ts  results aggregation + CSV/JSON export
 prisma/schema.prisma  multi-tenant schema (organizationId on every table)
 ```
 

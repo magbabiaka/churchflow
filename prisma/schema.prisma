@@ -90,6 +90,8 @@ model Person {
   phoneCode        String?
   phoneCodeExpires DateTime?
   lastLoginAt      DateTime?
+  isTester         Boolean   @default(false)
+  isTestBot        Boolean   @default(false)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -102,6 +104,9 @@ model Person {
   swapsSent        SwapRequest[]   @relation("SwapRequester")
   positionRequests PositionRequest[]
   notifications    Notification[]
+  testResponses    TestResponse[]
+  testSurveys      TestSurvey[]
+  bugReports       BugReport[]
 
   @@unique([organizationId, phone])
   @@index([organizationId])
@@ -184,6 +189,7 @@ model Service {
   name           String
   startsAt       DateTime
   notes          String?
+  isPractice     Boolean   @default(false)
   publishedAt    DateTime?
   createdAt      DateTime  @default(now())
 
@@ -352,4 +358,67 @@ model AuditLog {
   action         String
   detail         Json?
   createdAt      DateTime @default(now())
+}
+
+// ---------------------------------------------------------------- beta testing
+
+model TestRound {
+  id             String    @id @default(cuid())
+  organizationId String
+  name           String
+  joinCode       String    @unique
+  startsAt       DateTime
+  endsAt         DateTime
+  active         Boolean   @default(true)
+  practiceTeamId String?
+  createdAt      DateTime  @default(now())
+
+  responses      TestResponse[]
+  surveys        TestSurvey[]
+  bugs           BugReport[]
+}
+
+model TestResponse {
+  id          String    @id @default(cuid())
+  roundId     String
+  round       TestRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  personId    String
+  person      Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  taskKey     String
+  status      String    // IN_PROGRESS | PASS | PROBLEM | STUCK | SKIPPED
+  ease        Int?      // 1-5
+  comment     String?
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  durationSec Int?
+  device      String?
+
+  @@unique([roundId, personId, taskKey])
+}
+
+model TestSurvey {
+  id          String    @id @default(cuid())
+  roundId     String
+  round       TestRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  personId    String
+  person      Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  answers     Json
+  device      String?
+  submittedAt DateTime  @default(now())
+
+  @@unique([roundId, personId])
+}
+
+model BugReport {
+  id          String     @id @default(cuid())
+  roundId     String?
+  round       TestRound? @relation(fields: [roundId], references: [id], onDelete: SetNull)
+  personId    String
+  person      Person     @relation(fields: [personId], references: [id], onDelete: Cascade)
+  path        String?
+  severity    String     // BLOCKER | ANNOYING | COSMETIC | IDEA
+  description String
+  device      String?
+  status      String     @default("OPEN")
+  createdAt   DateTime   @default(now())
 }

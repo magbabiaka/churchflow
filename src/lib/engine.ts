@@ -91,6 +91,7 @@ export async function checkEligible(
   const q = await db.qualification.findUnique({ where: { personId_positionId: { personId: person.id, positionId } } });
   const pos = await db.position.findUnique({ where: { id: positionId } });
   if (!q) return { ok: false, reason: `${person.firstName} isn't qualified for ${pos?.name ?? "that position"}.` };
+  if (person.isTestBot) return { ok: true }; // practice bot can always step in
   if (await isBlockedOut(person.id, service, org.timezone)) return { ok: false, reason: `${person.firstName} has time off that day.` };
   if (await isServingAround(person.id, service, excludeAssignmentIds)) return { ok: false, reason: `${person.firstName} is already serving at that time.` };
   return { ok: true };
@@ -156,6 +157,10 @@ export async function createAssignment(input: { orgId: string; serviceId: string
 
 export async function sendAssignmentRequest(assignmentId: string) {
   const a = await db.assignment.findUniqueOrThrow({ where: { id: assignmentId }, include: fullInclude });
+  if (a.person.isTestBot) {
+    await db.assignment.update({ where: { id: a.id }, data: { status: "ACCEPTED", notifiedAt: new Date(), respondedAt: new Date() } });
+    return;
+  }
   const org = await getOrg(a.organizationId);
   const when = fmtService(a.service.startsAt, org.timezone);
   await notify({
@@ -254,6 +259,7 @@ export async function requestCover(input: { assignmentId: string; requesterId: s
     emailBody: `${a.person.firstName} asked if you can cover ${a.position.name} on ${fmtService(a.service.startsAt, org.timezone)}.\nRespond here: ${appUrl(`/r/${swap.refCode}`)}`,
   });
   await afterRosterChange(a.serviceId);
+  if (target.isTestBot) await respondSwap(swap.id, target.id, true); // practice bot always says yes
   return swap;
 }
 
@@ -280,6 +286,7 @@ export async function proposeTrade(input: { myAssignmentId: string; requesterId:
     emailSubject: `Trade request from ${mine.person.firstName}`,
     emailBody: `${mine.person.firstName} wants to trade dates with you.\nRespond here: ${appUrl(`/r/${swap.refCode}`)}`,
   });
+  if (theirs.person.isTestBot) await respondSwap(swap.id, theirs.personId, true);
   return swap;
 }
 
@@ -422,6 +429,12 @@ export async function processDeadlines(now = new Date()) {
     include: fullInclude,
   });
   for (const a of overdue) {
+    if (a.person.isTestBot) {
+      // Practice bot keeps its slot if no tester covers it — no escalation noise.
+      await db.assignment.update({ where: { id: a.id }, data: { declineRequestedAt: null, declineDeadline: null } });
+      await db.swapRequest.updateMany({ where: { fromAssignmentId: a.id, status: "PENDING" }, data: { status: "EXPIRED" } });
+      continue;
+    }
     const org = await getOrg(a.organizationId);
     await db.assignment.update({ where: { id: a.id }, data: { status: "DECLINED", escalatedAt: now, endedReason: "escalated" } });
     await db.swapRequest.updateMany({ where: { fromAssignmentId: a.id, status: "PENDING" }, data: { status: "EXPIRED" } });

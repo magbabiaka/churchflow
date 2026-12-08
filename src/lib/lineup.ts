@@ -119,15 +119,15 @@ export function formatFull(org: Organization, when: string, roster: Roster, chan
   return { text: lines.join("\n"), open };
 }
 
-async function recipients(orgId: string, roster: Roster) {
+async function recipients(orgId: string, roster: Roster, practice = false) {
   const serving = new Set(roster.positions.flatMap((p) => p.people.map((x) => x.id)));
   const teamIds = [...new Set(roster.positions.map((p) => p.teamId))];
   const people = await db.person.findMany({
     where: {
-      organizationId: orgId, active: true,
+      organizationId: orgId, active: true, isTestBot: false,
       OR: [
         { id: { in: [...serving] } },
-        { role: "LEADERSHIP" },
+        ...(practice ? [] : [{ role: "LEADERSHIP" as const }]),
         { memberships: { some: { teamId: { in: teamIds }, isLead: true } } },
       ],
     },
@@ -147,7 +147,7 @@ export async function sendEvening(serviceId: string, kind: "EVENING" | "MORNING"
   const roster = await buildRoster(serviceId);
   const changes = diffRosters(await lastSnapshot(serviceId), roster);
   const { text, open } = formatFull(org, fmtService(s.startsAt, org.timezone), roster, changes, lineupLink(serviceId));
-  const { all } = await recipients(org.id, roster);
+  const { all } = await recipients(org.id, roster, s.isPractice);
   for (const p of all) await notify({ org, person: p, kind: "lineup", sms: text, emailSubject: `${s.name} lineup – ${fmtService(s.startsAt, org.timezone)}` });
   if (open.length) {
     for (const l of await leadsOf(org.id, roster)) {
@@ -169,7 +169,7 @@ export async function sendMorning(serviceId: string) {
     return { ...r, mode: "full" };
   }
   const changes = diffRosters(await lastSnapshot(serviceId), roster);
-  const { all, servingIds } = await recipients(org.id, roster);
+  const { all, servingIds } = await recipients(org.id, roster, s.isPractice);
   let text: string;
   if (changes.length) {
     const short = changes.map((c) => c.added.length && c.removed.length

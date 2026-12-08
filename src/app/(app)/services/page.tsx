@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
-import { requireUser } from "@/lib/auth";
+import { isAdmin, requireUser } from "@/lib/auth";
 import { fmtLong } from "@/lib/tz";
 import { Empty } from "@/components/ui";
 
@@ -8,7 +8,7 @@ export default async function Services() {
   const u = await requireUser();
   const tz = u.organization.timezone;
   const services = await db.service.findMany({
-    where: { organizationId: u.organizationId, startsAt: { gt: new Date() } },
+    where: { organizationId: u.organizationId, startsAt: { gt: new Date() }, ...(u.isTester || isAdmin(u) ? {} : { isPractice: false }) },
     include: { assignments: { where: { status: { not: "DECLINED" } } }, needs: true },
     orderBy: { startsAt: "asc" },
     take: 20,
@@ -26,7 +26,7 @@ export default async function Services() {
               return (
                 <li key={s.id}>
                   <div className="grow">
-                    <Link href={`/services/${s.id}`}><strong>{s.name}</strong></Link>
+                    <Link href={`/services/${s.id}`}><strong>{s.name}</strong></Link>{s.isPractice && <span className="badge warn" style={{ marginLeft: 6 }}>Practice</span>}
                     <div className="muted">{fmtLong(s.startsAt, tz)}</div>
                   </div>
                   {mine && <span className="badge">You&apos;re serving</span>}
