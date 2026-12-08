@@ -7,6 +7,7 @@ import { notify } from "./messaging";
 import { appUrl, fullName, refCode } from "./util";
 import { fmtService, fmtShort, localDate, weekdayOf } from "./tz";
 import { afterRosterChange } from "./lineup";
+import { postSwapCard, postSwapOutcome } from "./chat";
 import type { Assignment, Blockout, Organization, Person, Position, Service, Team } from "@prisma/client";
 
 const HOUR = 3600 * 1000;
@@ -150,6 +151,8 @@ export async function createAssignment(input: { orgId: string; serviceId: string
   await audit(org.id, input.actorId ?? null, "assignment.create", { assignmentId: a.id, personId: person.id, serviceId: service.id });
   if (service.publishedAt) {
     await sendAssignmentRequest(a.id);
+    const { noticeMissingAvailability } = await import("./availability");
+    await noticeMissingAvailability(service.id);
     await afterRosterChange(service.id);
   }
   return a;
@@ -179,6 +182,8 @@ export async function publishService(serviceId: string, actorId?: string) {
   for (const a of s.assignments) if (a.status === "PENDING" && !a.notifiedAt) await sendAssignmentRequest(a.id);
   const { takeSnapshot } = await import("./lineup");
   await takeSnapshot(s.id, "PUBLISHED");
+  const { noticeMissingAvailability } = await import("./availability");
+  await noticeMissingAvailability(s.id);
   await audit(s.organizationId, actorId ?? null, "service.publish", { serviceId });
 }
 
@@ -258,6 +263,7 @@ export async function requestCover(input: { assignmentId: string; requesterId: s
     emailSubject: `Can you cover ${a.position.name}?`,
     emailBody: `${a.person.firstName} asked if you can cover ${a.position.name} on ${fmtService(a.service.startsAt, org.timezone)}.\nRespond here: ${appUrl(`/r/${swap.refCode}`)}`,
   });
+  await postSwapCard(org.id, a.personId, target.id, swap.id, `Can you cover ${a.position.name} – ${fmtService(a.service.startsAt, org.timezone)} for me?`);
   await afterRosterChange(a.serviceId);
   if (target.isTestBot) await respondSwap(swap.id, target.id, true); // practice bot always says yes
   return swap;
@@ -286,6 +292,7 @@ export async function proposeTrade(input: { myAssignmentId: string; requesterId:
     emailSubject: `Trade request from ${mine.person.firstName}`,
     emailBody: `${mine.person.firstName} wants to trade dates with you.\nRespond here: ${appUrl(`/r/${swap.refCode}`)}`,
   });
+  await postSwapCard(org.id, mine.personId, theirs.personId, swap.id, `Want to trade? You take my ${mine.position.name} ${fmtService(mine.service.startsAt, tz)}, I take your ${theirs.position.name} ${fmtService(theirs.service.startsAt, tz)}.`);
   if (theirs.person.isTestBot) await respondSwap(swap.id, theirs.personId, true);
   return swap;
 }
@@ -322,6 +329,7 @@ export async function respondSwap(swapId: string, personId: string, accept: bool
       ? `${org.smsPrefix}: ${swap.targetPerson.firstName} can't cover ${from.position.name} – ${fmtService(from.service.startsAt, tz)}. Pick another backup by ${fmtShort(from.declineDeadline ?? swap.expiresAt, tz)}: ${appUrl(`/r/${from.refCode}`)}`
       : `${org.smsPrefix}: ${swap.targetPerson.firstName} said no to the trade. You're both still on your original dates.`;
     await notify({ org, person: swap.requester, kind: "swap", sms });
+    await postSwapOutcome(org.id, swap.requesterId, swap.targetPersonId, `${swap.targetPerson.firstName} declined the ${swap.type === "COVER" ? "cover" : "trade"} request.`);
     return { message: "Got it — we've let them know." };
   }
 
@@ -344,6 +352,7 @@ export async function respondSwap(swapId: string, personId: string, accept: bool
     await notify({ org, person: swap.targetPerson, kind: "swap", sms: msg });
     await leadHeadsUp(org, from, msg);
     await audit(org.id, personId, "swap.cover", { swapId: swap.id });
+    await postSwapOutcome(org.id, swap.requesterId, swap.targetPersonId, `✓ Swap confirmed: ${swap.targetPerson.firstName} is now on ${from.position.name} – ${fmtService(from.service.startsAt, tz)}. ${swap.requester.firstName} is off that date.`);
     await afterRosterChange(from.serviceId, { affected: [swap.requester, swap.targetPerson], teamId: from.position.teamId, summary: msg });
     return { message: `You're on ${from.position.name} – ${fmtService(from.service.startsAt, tz)}. Thank you!` };
   }
@@ -361,6 +370,7 @@ export async function respondSwap(swapId: string, personId: string, accept: bool
   await notify({ org, person: swap.targetPerson, kind: "swap", sms: msg });
   await leadHeadsUp(org, from, msg);
   await audit(org.id, personId, "swap.trade", { swapId: swap.id });
+  await postSwapOutcome(org.id, swap.requesterId, swap.targetPersonId, `✓ Trade confirmed: ${swap.targetPerson.firstName} now has ${from.position.name} ${fmtService(from.service.startsAt, tz)}; ${swap.requester.firstName} now has ${to.position.name} ${fmtService(to.service.startsAt, tz)}.`);
   await afterRosterChange(from.serviceId, { affected: [swap.requester, swap.targetPerson], teamId: from.position.teamId, summary: msg });
   if (to.serviceId !== from.serviceId) await afterRosterChange(to.serviceId, { affected: [swap.requester, swap.targetPerson], teamId: to.position.teamId, summary: msg });
   return { message: "Trade confirmed. Thank you!" };

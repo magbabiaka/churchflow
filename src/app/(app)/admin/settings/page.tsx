@@ -39,6 +39,12 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           </div>
           <label className="check"><input type="checkbox" name="morningReminderIfSame" defaultChecked={o.morningReminderIfSame} /> Morning “see you today” reminder when nothing changed</label>
           <label className="check"><input type="checkbox" name="leadSwapSms" defaultChecked={o.leadSwapSms} /> Text team leads on every swap (otherwise in-app only)</label>
+          <h2 style={{ marginTop: 16 }}>Monthly availability</h2>
+          <div className="fields">
+            <div className="field"><label>Ask for next month on day</label><input name="availabilityOpenDay" type="number" min={1} max={28} defaultValue={o.availabilityOpenDay} /></div>
+            <div className="field"><label>Due on day</label><input name="availabilityDueDay" type="number" min={1} max={28} defaultValue={o.availabilityDueDay} /></div>
+          </div>
+          <p className="hint">e.g. ask on the 10th, due the 20th, reminder 2 days before. People who never respond get a courteous note when their month&apos;s schedule is published.</p>
           <h2 style={{ marginTop: 16 }}>Quiet hours</h2>
           <div className="fields">
             <div className="field"><label>From</label><H name="quietStartHour" value={o.quietStartHour} /></div>

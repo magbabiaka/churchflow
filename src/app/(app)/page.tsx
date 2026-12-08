@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { isAdmin, requireUser } from "@/lib/auth";
 import { fmtClock, fmtService, fmtShort } from "@/lib/tz";
 import { countdown, DateBlock, Flash, StatusBadge } from "@/components/ui";
+import { fmtRange } from "@/lib/series";
 import { acceptAction, cancelSwapAction, declineAction, respondSwapAction } from "@/app/actions/volunteer";
 
 type Mine = Awaited<ReturnType<typeof load>>["mine"][number];
@@ -127,7 +128,7 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
                 <StatusBadge status={next.declineRequestedAt ? "DECLINING" : next.status} />
               </div>
               <div className="role">{next.position.name}</div>
-              <div className="meta">{next.service.name} at {fmtClock(next.service.startsAt, tz)} · {next.position.team.name} · <Link href={`/services/${next.serviceId}`}>See who else is on</Link></div>
+              <div className="meta">{next.service.name} · {fmtRange(next.service.startsAt, next.service.endsAt, tz)} · {next.position.team.name} · <Link href={`/services/${next.serviceId}`}>See who else is on</Link></div>
               <DeclineNote a={next} tz={tz} />
               <div className="actions"><Actions a={next} /></div>
             </div>
@@ -184,7 +185,7 @@ export default async function MySchedule({ searchParams }: { searchParams: Promi
                   <DateBlock date={a.service.startsAt} tz={tz} />
                   <div className="grow">
                     <div className="spread"><strong style={{ fontSize: 16 }}>{a.position.name}</strong><StatusBadge status={a.declineRequestedAt ? "DECLINING" : a.status} /></div>
-                    <div className="muted" style={{ fontSize: 14.5 }}>{a.service.name} at {fmtClock(a.service.startsAt, tz)} · {a.position.team.name}</div>
+                    <div className="muted" style={{ fontSize: 14.5 }}>{a.service.name} · {fmtRange(a.service.startsAt, a.service.endsAt, tz)} · {a.position.team.name}</div>
                     <DeclineNote a={a} tz={tz} />
                     <div className="row" style={{ marginTop: 10 }}><Actions a={a} size="sm" /></div>
                   </div>

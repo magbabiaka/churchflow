@@ -12,6 +12,8 @@ import {
 import { handleInbound, parseReply } from "../src/lib/inbound";
 import { buildRoster, diffRosters, sendEvening, sendMorning, lineupTick } from "../src/lib/lineup";
 import { resolveAudience } from "../src/lib/broadcast";
+import { availabilityTick, submitAvailability, nextMonthKey, monthKey } from "../src/lib/availability";
+import { generateSeries } from "../src/lib/series";
 import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
 import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
 
@@ -26,11 +28,14 @@ async function reset() {
   if (!org) return;
   const where = { organizationId: org.id };
   await db.auditLog.deleteMany({ where });
+  await db.conversation.deleteMany({ where });
+  await db.availabilityCampaign.deleteMany({ where });
   await db.message.deleteMany({ where });
   await db.broadcast.deleteMany({ where });
   await db.swapRequest.deleteMany({ where });
   await db.assignment.deleteMany({ where });
   await db.service.deleteMany({ where });
+  await db.serviceSeries.deleteMany({ where });
   await db.position.deleteMany({ where });
   await db.team.deleteMany({ where });
   await db.person.deleteMany({ where });
@@ -207,6 +212,52 @@ async function main() {
   ok(!(await db.assignment.findUniqueOrThrow({ where: { id: fa2.id } })).remindedAt, "no reminder 60h out");
   await handleInbound("+15550000002", `NO ${ra.refCode}`);
   ok(!!(await db.assignment.findUniqueOrThrow({ where: { id: ra.id } })).declineRequestedAt, "NO after confirming starts the backup flow");
+
+  console.log("\n12. Chat: swap requests appear in the conversation");
+  const conv = await db.conversation.findFirst({ where: { organizationId: org.id, messages: { some: { swapRequestId: cover.id } } }, include: { messages: true } });
+  ok(!!conv, "cover request posted as a card in Tunde ↔ Joy chat");
+  ok(!!conv?.messages.some((m) => m.system && m.body.startsWith("✓ Swap confirmed")), "outcome posted after Joy accepted");
+
+  console.log("\n13. Monthly availability");
+  const thisM = monthKey(new Date(), tz);
+  const nextM = nextMonthKey(thisM);
+  const openDay = zonedToUtc(`${thisM}-12`, "12:00", tz);
+  const out = await availabilityTick(openDay);
+  ok(out.some((x) => x.startsWith(`test:${nextM}:request`)), "request sent on the open day");
+  ok((await lastTo(ada.id, "availability"))?.body.includes("share your availability"), "member got the availability request");
+  ok((await availabilityTick(openDay)).filter((x) => x.startsWith("test:")).length === 0, "request not repeated");
+  const remindAt = zonedToUtc(`${thisM}-19`, "12:00", tz);
+  await submitAvailability(ada.id, nextM, null);
+  await availabilityTick(remindAt);
+  ok(!(await db.message.findFirst({ where: { personId: ada.id, kind: "availability", body: { contains: "Friendly reminder" } } })), "no reminder for someone who submitted");
+  ok(!!(await db.message.findFirst({ where: { personId: femi.id, kind: "availability", body: { contains: "Friendly reminder" } } })), "reminder for someone who hasn't");
+  const ms = await db.service.create({ data: { organizationId: org.id, name: "Next Month", startsAt: zonedToUtc(`${nextM}-15`, "11:00", tz) } });
+  await createAssignment({ orgId: org.id, serviceId: ms.id, positionId: audio.id, personId: ada.id, force: true });
+  await createAssignment({ orgId: org.id, serviceId: ms.id, positionId: camera.id, personId: femi.id, force: true });
+  await publishService(ms.id);
+  const notice = await db.message.findFirst({ where: { personId: femi.id, kind: "availability", body: { contains: "Grace and peace" } } });
+  ok(!!notice && notice.body.includes("arrange for a teammate to cover"), "non-submitter on the published schedule got the cover notice");
+  ok(!(await db.message.findFirst({ where: { personId: ada.id, body: { contains: "Grace and peace" } } })), "submitter did not get it");
+  const ms2 = await db.service.create({ data: { organizationId: org.id, name: "Next Month 2", startsAt: zonedToUtc(`${nextM}-22`, "11:00", tz) } });
+  await createAssignment({ orgId: org.id, serviceId: ms2.id, positionId: camera.id, personId: femi.id, force: true });
+  await publishService(ms2.id);
+  ok((await db.message.count({ where: { personId: femi.id, body: { contains: "Grace and peace" } } })) === 1, "notice sent once per month");
+  console.log("      " + notice?.body);
+
+  console.log("\n14. Recurring services + programs");
+  const wk = await db.serviceSeries.create({ data: { organizationId: org.id, name: "Mid-Week Service", weekday: 3, startTime: "19:00", weeksAhead: 4 } });
+  await db.seriesNeed.create({ data: { seriesId: wk.id, positionId: audio.id, count: 1 } });
+  const cp = await db.serviceSeries.create({ data: { organizationId: org.id, name: "Choir Practice", weekday: 6, nthWeek: 1, startTime: "09:00", endTime: "11:00", weeksAhead: 10 } });
+  const made = await generateSeries(org);
+  const wkSvcs = await db.service.findMany({ where: { seriesId: wk.id }, include: { needs: true } });
+  ok(wkSvcs.length >= 4 && wkSvcs.every((x) => new Date(x.startsAt.toLocaleString("en-US", { timeZone: tz })).getDay() === 3), "weekly Wednesday dates generated");
+  ok(wkSvcs.every((x) => x.needs.length === 1 && !x.publishedAt), "generated as drafts with the series' positions");
+  const cpSvcs = await db.service.findMany({ where: { seriesId: cp.id } });
+  ok(cpSvcs.length >= 2 && cpSvcs.every((x) => Number(localDate(x.startsAt, tz).slice(8, 10)) <= 7 && !!x.endsAt), "first-Saturday practice with an end time");
+  ok((await generateSeries(org)) === 0, "generator doesn't duplicate (made " + made + ")");
+  await db.seriesSkip.create({ data: { seriesId: wk.id, date: localDate(wkSvcs[0].startsAt, tz) } });
+  await db.service.delete({ where: { id: wkSvcs[0].id } });
+  ok((await generateSeries(org)) === 0, "a deleted date stays deleted");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();

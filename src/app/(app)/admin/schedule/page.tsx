@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireAdmin, canManageTeam } from "@/lib/auth";
 import { loadBoard } from "@/lib/board";
-import { fmtClock } from "@/lib/tz";
+import { fmtRange } from "@/lib/series";
 import { DateBlock, Empty, Flash } from "@/components/ui";
 import { ConfirmBtn } from "@/components/ConfirmBtn";
 import { assignAction, autoFillAction, publishManyAction, removeAssignmentAction } from "@/app/actions/admin";
@@ -74,7 +74,7 @@ export default async function ScheduleBoard({ searchParams }: { searchParams: Pr
                           <DateBlock date={s.startsAt} tz={tz} />
                           <div style={{ textTransform: "none", letterSpacing: 0 }}>
                             <Link href={`/admin/services/${s.id}`} style={{ color: "var(--ink)" }}>{s.name}</Link>
-                            <div style={{ fontWeight: 500 }}>{fmtClock(s.startsAt, tz)} · {s.publishedAt ? <span style={{ color: "var(--ok)" }}>Published</span> : "Draft"}</div>
+                            <div style={{ fontWeight: 500 }}>{fmtRange(s.startsAt, s.endsAt, tz)} · {s.publishedAt ? <span style={{ color: "var(--ok)" }}>Published</span> : "Draft"}</div>
                           </div>
                         </div>
                       </th>

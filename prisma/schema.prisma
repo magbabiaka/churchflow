@@ -60,6 +60,8 @@ model Organization {
   leadSwapSms            Boolean  @default(false)
   morningReminderIfSame  Boolean  @default(true)
   reminderHoursBefore    Int      @default(48)
+  availabilityOpenDay    Int      @default(10)   // day of the month we ask for NEXT month's availability
+  availabilityDueDay     Int      @default(20)   // day of the month it's due
   createdAt              DateTime @default(now())
 
   people      Person[]
@@ -107,6 +109,9 @@ model Person {
   positionRequests PositionRequest[]
   notifications    Notification[]
   testResponses    TestResponse[]
+  chatMemberships  ConversationMember[]
+  chatMessages     ChatMessage[]
+  availability     AvailabilitySubmission[]
   testSurveys      TestSurvey[]
   bugReports       BugReport[]
 
@@ -159,6 +164,7 @@ model Position {
   assignments     Assignment[]
   requests        PositionRequest[]
   needs           ServiceNeed[]
+  seriesNeeds     SeriesNeed[]
 
   @@index([organizationId])
 }
@@ -190,7 +196,12 @@ model Service {
   organization   Organization @relation(fields: [organizationId], references: [id])
   name           String
   startsAt       DateTime
-  notes          String?
+  endsAt         DateTime?
+  notes          String?   // shown to the team (description / call time / dress code)
+  location       String?
+  kind           String    @default("SERVICE") // SERVICE (from a recurring series) | PROGRAM (one-off)
+  seriesId       String?
+  series         ServiceSeries? @relation(fields: [seriesId], references: [id], onDelete: SetNull)
   isPractice     Boolean   @default(false)
   publishedAt    DateTime?
   createdAt      DateTime  @default(now())
@@ -423,4 +434,111 @@ model BugReport {
   device      String?
   status      String     @default("OPEN")
   createdAt   DateTime   @default(now())
+}
+
+// ---------------------------------------------------------------- team chat
+
+model Conversation {
+  id             String   @id @default(cuid())
+  organizationId String
+  pairKey        String   @unique // "personA:personB" (sorted) for 1:1 chats
+  createdAt      DateTime @default(now())
+  lastMessageAt  DateTime @default(now())
+
+  members        ConversationMember[]
+  messages       ChatMessage[]
+}
+
+model ConversationMember {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  personId       String
+  person         Person       @relation(fields: [personId], references: [id], onDelete: Cascade)
+  lastReadAt     DateTime     @default(now())
+  lastAlertAt    DateTime?
+
+  @@unique([conversationId, personId])
+}
+
+model ChatMessage {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String?
+  sender         Person?      @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  body           String
+  swapRequestId  String?      // request card
+  system         Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+// ---------------------------------------------------------------- monthly availability
+
+model AvailabilityCampaign {
+  id             String    @id @default(cuid())
+  organizationId String
+  month          String    // "2027-01"
+  requestSentAt  DateTime?
+  reminderSentAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@unique([organizationId, month])
+}
+
+model AvailabilitySubmission {
+  id          String   @id @default(cuid())
+  personId    String
+  person      Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  month       String
+  note        String?
+  submittedAt DateTime @default(now())
+  missedNoticeAt DateTime? // set when they DIDN'T submit and got the "please arrange cover" notice (row created then)
+  submitted   Boolean  @default(true)
+
+  @@unique([personId, month])
+}
+
+// ---------------------------------------------------------------- recurring services
+
+model ServiceSeries {
+  id             String    @id @default(cuid())
+  organizationId String
+  name           String              // "Sunday Service", "Mid-Week Service", "Choir Practice"
+  weekday        Int                 // 0=Sun..6=Sat
+  nthWeek        Int?                // null = every week; 1 = first <weekday> of the month, etc.
+  startTime      String              // "11:00"
+  endTime        String?             // "13:00"
+  description    String?
+  location       String?
+  weeksAhead     Int       @default(8)
+  active         Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  needs          SeriesNeed[]
+  services       Service[]
+  skips          SeriesSkip[]
+}
+
+model SeriesNeed {
+  id         String        @id @default(cuid())
+  seriesId   String
+  series     ServiceSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  positionId String
+  position   Position      @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  count      Int           @default(1)
+
+  @@unique([seriesId, positionId])
+}
+
+// A date an admin removed from a series (so the generator doesn't recreate it).
+model SeriesSkip {
+  id       String        @id @default(cuid())
+  seriesId String
+  series   ServiceSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  date     String        // YYYY-MM-DD
+
+  @@unique([seriesId, date])
 }

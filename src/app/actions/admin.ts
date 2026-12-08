@@ -7,7 +7,7 @@ import { back, errMsg, str, strs } from "@/lib/flash";
 import { createAssignment, decidePositionRequest, publishService } from "@/lib/engine";
 import { sendInvite } from "@/lib/invites";
 import { normalizePhone } from "@/lib/util";
-import { zonedToUtc } from "@/lib/tz";
+import { localDate, zonedToUtc } from "@/lib/tz";
 import { sendEvening, sendMorning } from "@/lib/lineup";
 import { scopeFor, sendBroadcast } from "@/lib/broadcast";
 import { handleInbound } from "@/lib/inbound";
@@ -265,6 +265,7 @@ export async function deleteServiceAction(fd: FormData) {
   const id = str(fd, "id");
   const s = await db.service.findFirstOrThrow({ where: { id, organizationId: u.organizationId } });
   if (s.publishedAt) back(`/admin/services/${id}`, { err: "This service is published — people have been notified. Remove assignments first if you really need to cancel it." });
+  if (s.seriesId) await db.seriesSkip.upsert({ where: { seriesId_date: { seriesId: s.seriesId, date: localDate(s.startsAt, u.organization.timezone) } }, update: {}, create: { seriesId: s.seriesId, date: localDate(s.startsAt, u.organization.timezone) } });
   await db.service.delete({ where: { id } });
   await audit(u, "service.delete", { serviceId: id });
   back("/admin/services", { ok: "Service deleted." });
@@ -431,6 +432,8 @@ export async function saveSettingsAction(fd: FormData) {
       quietEndHour: hr(str(fd, "quietEndHour"), o.quietEndHour),
       leadSwapSms: str(fd, "leadSwapSms") === "on",
       morningReminderIfSame: str(fd, "morningReminderIfSame") === "on",
+      availabilityOpenDay: Math.min(28, Math.max(1, Number(str(fd, "availabilityOpenDay")) || o.availabilityOpenDay)),
+      availabilityDueDay: Math.min(28, Math.max(1, Number(str(fd, "availabilityDueDay")) || o.availabilityDueDay)),
       reminderHoursBefore: [24, 48, 72].includes(Number(str(fd, "reminderHoursBefore"))) ? Number(str(fd, "reminderHoursBefore")) : o.reminderHoursBefore,
     },
   });
@@ -531,4 +534,103 @@ export async function saveGridAction(fd: FormData) {
   }
   await audit(u, "qualifications.grid", { added, removed: removedN });
   back(str(fd, "return") || "/admin/serving", { ok: added || removedN ? `Saved — ${added} added, ${removedN} removed.` : "No changes." });
+}
+
+// ------------------------------------------------------------ monthly availability
+
+export async function availabilitySendAction(fd: FormData) {
+  const u = await requireAdmin();
+  const month = str(fd, "month");
+  const { sendAvailabilityRequest, sendAvailabilityReminder } = await import("@/lib/availability");
+  const n = str(fd, "kind") === "reminder" ? await sendAvailabilityReminder(u.organization, month) : await sendAvailabilityRequest(u.organization, month);
+  await audit(u, `availability.${str(fd, "kind") || "request"}`, { month, sent: n });
+  back(`/admin/availability?month=${month}`, { ok: `Sent to ${n} people who haven't responded yet.` });
+}
+
+// ------------------------------------------------------------ recurring services & programs
+
+export async function saveSeriesAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const id = str(fd, "id");
+  const name = str(fd, "name");
+  const startTime = str(fd, "startTime");
+  if (!name || !/^\d{2}:\d{2}$/.test(startTime)) back(id ? `/admin/series/${id}` : "/admin/services", { err: "Name and start time are required." });
+  const data = {
+    name, startTime, endTime: str(fd, "endTime") || null,
+    weekday: Math.min(6, Math.max(0, Number(str(fd, "weekday")))),
+    nthWeek: str(fd, "nthWeek") ? Math.min(5, Math.max(1, Number(str(fd, "nthWeek")))) : null,
+    description: str(fd, "description") || null, location: str(fd, "location") || null,
+    weeksAhead: Math.min(26, Math.max(2, Number(str(fd, "weeksAhead")) || 8)),
+    active: id ? str(fd, "active") === "on" : true,
+  };
+  const s = id
+    ? await db.serviceSeries.update({ where: { id, organizationId: u.organizationId }, data })
+    : await db.serviceSeries.create({ data: { organizationId: u.organizationId, ...data } });
+  // Needs grid
+  const positions = await db.position.findMany({ where: { organizationId: u.organizationId, archivedAt: null } });
+  for (const p of positions) {
+    const raw = fd.get(`need_${p.id}`);
+    if (raw === null) continue;
+    const count = Math.max(0, Math.min(20, Number(raw) || 0));
+    if (count === 0) await db.seriesNeed.deleteMany({ where: { seriesId: s.id, positionId: p.id } });
+    else await db.seriesNeed.upsert({ where: { seriesId_positionId: { seriesId: s.id, positionId: p.id } }, update: { count }, create: { seriesId: s.id, positionId: p.id, count } });
+  }
+  const { applySeriesToDrafts, generateSeries } = await import("@/lib/series");
+  const updated = id ? await applySeriesToDrafts(u.organization, s.id) : 0;
+  const created = await generateSeries(u.organization, new Date(), s.id);
+  await audit(u, id ? "series.update" : "series.create", { seriesId: s.id, created, updated });
+  back(`/admin/series/${s.id}`, { ok: `Saved. ${created} new draft date${created === 1 ? "" : "s"} added${updated ? `, ${updated} upcoming draft${updated === 1 ? "" : "s"} updated` : ""}. Published services aren't changed.` });
+}
+
+export async function deleteSeriesAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const s = await db.serviceSeries.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  const drafts = await db.service.findMany({ where: { seriesId: s.id, publishedAt: null, startsAt: { gt: new Date() } }, include: { assignments: { where: { status: { not: "DECLINED" } } } } });
+  for (const d of drafts) if (!d.assignments.length) await db.service.delete({ where: { id: d.id } });
+  await db.serviceSeries.delete({ where: { id: s.id } });
+  await audit(u, "series.delete", { name: s.name });
+  back("/admin/services", { ok: `${s.name} removed. Empty draft dates were deleted; published and staffed ones were kept.` });
+}
+
+export async function createProgramAction(fd: FormData) {
+  const u = await requireAdmin();
+  const tz = u.organization.timezone;
+  const name = str(fd, "name");
+  const date = str(fd, "date");
+  const start = str(fd, "startTime");
+  if (!name || !date || !start) back("/admin/services", { err: "Title, date and start time are required." });
+  const end = str(fd, "endTime");
+  const startsAt = zonedToUtc(date, start, tz);
+  if (startsAt < new Date()) back("/admin/services", { err: "That date and time is in the past." });
+  const s = await db.service.create({
+    data: {
+      organizationId: u.organizationId, name, kind: "PROGRAM", startsAt, endsAt: end ? zonedToUtc(date, end, tz) : null,
+      notes: str(fd, "description") || null, location: str(fd, "location") || null,
+    },
+  });
+  const copy = str(fd, "copyFrom");
+  if (copy.startsWith("series:")) {
+    const needs = await db.seriesNeed.findMany({ where: { seriesId: copy.slice(7) } });
+    for (const n of needs) await db.serviceNeed.create({ data: { serviceId: s.id, positionId: n.positionId, count: n.count } });
+  } else if (copy) {
+    const needs = await db.serviceNeed.findMany({ where: { serviceId: copy } });
+    for (const n of needs) await db.serviceNeed.create({ data: { serviceId: s.id, positionId: n.positionId, count: n.count } });
+  }
+  await audit(u, "program.create", { serviceId: s.id, name });
+  back(`/admin/services/${s.id}`, { ok: `${name} created as a draft. Check the positions it needs, assign people, then publish.` });
+}
+
+export async function updateServiceDetailsAction(fd: FormData) {
+  const u = await requireAdmin();
+  const tz = u.organization.timezone;
+  const s = await db.service.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  const date = str(fd, "date"), start = str(fd, "startTime"), end = str(fd, "endTime");
+  const startsAt = date && start ? zonedToUtc(date, start, tz) : s.startsAt;
+  if (s.publishedAt && startsAt.getTime() !== s.startsAt.getTime()) back(`/admin/services/${s.id}`, { err: "This service is published — to move it, unassign everyone or create a new one so people get the right date." });
+  await db.service.update({
+    where: { id: s.id },
+    data: { name: str(fd, "name") || s.name, startsAt, endsAt: end ? zonedToUtc(date || localDate(startsAt, tz), end, tz) : null, notes: str(fd, "description") || null, location: str(fd, "location") || null },
+  });
+  await audit(u, "service.update", { serviceId: s.id });
+  back(`/admin/services/${s.id}`, { ok: "Details saved." });
 }

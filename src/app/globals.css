@@ -117,13 +117,13 @@ main { max-width: 1120px; margin: 0 auto; padding: 24px 18px 104px; }
 @media (max-width: 760px) {
   .topnav.vol { display: none; }
   .tabs {
-    display: grid; grid-template-columns: repeat(5, 1fr);
+    display: grid; grid-template-columns: repeat(6, 1fr);
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
     background: #fff; border-top: 1px solid var(--line);
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
     box-shadow: 0 -8px 24px -16px rgba(22, 41, 90, 0.35);
   }
-  .tabs a { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11.5px; color: var(--muted); padding: 6px 0 4px; border-radius: 12px; font-weight: 560; }
+  .tabs a { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--muted); padding: 6px 0 4px; border-radius: 12px; font-weight: 560; }
   .tabs a.active { color: var(--navy); background: var(--tint); font-weight: 700; }
   .tabs a:hover { text-decoration: none; }
   .tabs svg { width: 22px; height: 22px; }
@@ -261,3 +261,5 @@ details > summary { cursor: pointer; font-weight: 640; color: var(--primary); }
 .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: #edf0f5; padding: 1px 6px; border-radius: 6px; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 760; line-height: 1; }

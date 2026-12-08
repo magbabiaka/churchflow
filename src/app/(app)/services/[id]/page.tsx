@@ -7,6 +7,7 @@ import { buildRoster } from "@/lib/lineup";
 import { fmtLong, localDate } from "@/lib/tz";
 import { blockoutCovers } from "@/lib/engine";
 import { DateBlock, StatusBadge } from "@/components/ui";
+import { fmtRange } from "@/lib/series";
 
 // Service Day: who's serving, who's pending, open slots, and who's available.
 export default async function ServiceDay({ params }: { params: Promise<{ id: string }> }) {
@@ -35,11 +36,12 @@ export default async function ServiceDay({ params }: { params: Promise<{ id: str
           <DateBlock date={s.startsAt} tz={org.timezone} />
           <div>
             <h1>{s.name}</h1>
-            <p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, org.timezone)}</p>
+            <p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, org.timezone).replace(/ at .*$/, "")} · {fmtRange(s.startsAt, s.endsAt, org.timezone)}{s.location ? ` · ${s.location}` : ""}</p>
           </div>
         </div>
         {isAdmin(u) && <Link className="btn secondary" href={`/admin/services/${s.id}`}>Manage roster</Link>}
       </div>
+      {s.notes && <div className="card tint" style={{ whiteSpace: "pre-wrap" }}>{s.notes}</div>}
       {!s.publishedAt && <div className="flash info">This schedule hasn&apos;t been published yet — it may still change.</div>}
       <div className="grid two">
         {rows.map(({ p, available, unavailable, open }) => (

@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { isAdmin, requireUser } from "@/lib/auth";
 import { fmtLong } from "@/lib/tz";
 import { DateBlock, Empty } from "@/components/ui";
-import { fmtClock } from "@/lib/tz";
+import { fmtRange } from "@/lib/series";
 
 export default async function Services() {
   const u = await requireUser();
@@ -29,7 +29,7 @@ export default async function Services() {
                   <DateBlock date={s.startsAt} tz={tz} />
                   <div className="grow">
                     <Link href={`/services/${s.id}`}><strong>{s.name}</strong></Link>{s.isPractice && <span className="badge warn" style={{ marginLeft: 6 }}>Practice</span>}
-                    <div className="muted">{fmtClock(s.startsAt, tz)} · {fmtLong(s.startsAt, tz).split(",")[0]}</div>
+                    <div className="muted">{fmtRange(s.startsAt, s.endsAt, tz)} · {fmtLong(s.startsAt, tz).split(",")[0]}</div>
                   </div>
                   {mine && <span className="badge">You&apos;re serving</span>}
                   <span className={`badge ${need && confirmed >= need ? "ok" : "warn"}`}>{confirmed}/{Math.max(need, s.assignments.length)} confirmed</span>

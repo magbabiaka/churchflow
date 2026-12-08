@@ -4,10 +4,11 @@ import { db } from "@/lib/db";
 import { canManageTeam, requireAdmin } from "@/lib/auth";
 import { availableFor } from "@/lib/engine";
 import { buildRoster, diffRosters, formatFull, lineupLink, type Roster } from "@/lib/lineup";
-import { fmtLong, fmtService, fmtShort } from "@/lib/tz";
+import { fmtLong, fmtService, fmtShort, localDate, localTime } from "@/lib/tz";
+import { fmtRange } from "@/lib/series";
 import { Flash, StatusBadge } from "@/components/ui";
 import { ConfirmBtn } from "@/components/ConfirmBtn";
-import { assignAction, deleteServiceAction, markAcceptedAction, publishAction, removeAssignmentAction, saveNeedsAction, sendLineupNowAction } from "@/app/actions/admin";
+import { assignAction, deleteServiceAction, markAcceptedAction, publishAction, removeAssignmentAction, saveNeedsAction, sendLineupNowAction, updateServiceDetailsAction } from "@/app/actions/admin";
 
 export default async function ManageService({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const { id } = await params;
@@ -41,7 +42,7 @@ export default async function ManageService({ params, searchParams }: { params: 
     <>
       <p><Link href="/admin/services">← Services</Link></p>
       <div className="page-head">
-        <div><h1>{s.name}</h1><p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, tz)} {s.publishedAt ? <span className="badge ok">Published</span> : <span className="badge grey">Draft — nobody has been notified</span>}</p></div>
+        <div><h1>{s.name}</h1><p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, tz).replace(/ at .*$/, "")} · {fmtRange(s.startsAt, s.endsAt, tz)}{s.location ? ` · ${s.location}` : ""} {s.kind === "PROGRAM" && <span className="badge plain">Program</span>} {s.publishedAt ? <span className="badge ok">Published</span> : <span className="badge grey">Draft — nobody has been notified</span>}</p></div>
         <div className="row">
           <Link className="btn secondary" href={`/services/${s.id}`}>Volunteer view</Link>
           {!s.publishedAt && !past && (
@@ -101,6 +102,22 @@ export default async function ManageService({ params, searchParams }: { params: 
         </div>
 
         <div>
+          <section className="card">
+            <h2>Details</h2>
+            <form action={updateServiceDetailsAction}>
+              <input type="hidden" name="id" value={s.id} />
+              <div className="field"><label>Title</label><input name="name" defaultValue={s.name} required /></div>
+              <div className="fields">
+                <div className="field"><label>Date</label><input type="date" name="date" defaultValue={localDate(s.startsAt, tz)} disabled={!!s.publishedAt} /></div>
+                <div className="field"><label>Starts</label><input type="time" name="startTime" defaultValue={localTime(s.startsAt, tz)} disabled={!!s.publishedAt} /></div>
+                <div className="field"><label>Ends</label><input type="time" name="endTime" defaultValue={s.endsAt ? localTime(s.endsAt, tz) : ""} /></div>
+              </div>
+              {s.publishedAt && <><input type="hidden" name="date" value={localDate(s.startsAt, tz)} /><input type="hidden" name="startTime" value={localTime(s.startsAt, tz)} /></>}
+              <div className="field"><label>Location</label><input name="location" defaultValue={s.location ?? ""} /></div>
+              <div className="field"><label>Details for the team</label><textarea name="description" defaultValue={s.notes ?? ""} style={{ minHeight: 60 }} /></div>
+              <button className="btn secondary sm" disabled={past}>Save details</button>
+            </form>
+          </section>
           <section className="card">
             <h2>Positions needed</h2>
             <form action={saveNeedsAction}>

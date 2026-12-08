@@ -6,6 +6,7 @@ import { checkEligible } from "@/lib/engine";
 import { fmtService } from "@/lib/tz";
 import { Avatar, Empty, Flash } from "@/components/ui";
 import { proposeTradeAction, requestCoverAction } from "@/app/actions/volunteer";
+import { startConversationAction } from "@/app/actions/chat";
 
 export default async function Member({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const { id } = await params;
@@ -46,7 +47,8 @@ export default async function Member({ params, searchParams }: { params: Promise
         <div className="row"><Avatar p={p} lg /><div><h1 style={{ margin: 0 }}>{p.firstName} {p.lastName}</h1>
           <div className="muted">{p.memberships.map((m) => m.team.name + (m.isLead ? " (Lead)" : "")).join(" · ")}</div></div></div>
         <div style={{ marginTop: 12 }}>{p.qualifications.filter((q) => !q.position.archivedAt).map((q) => <span key={q.id} className="badge" style={{ marginRight: 6 }}>{q.position.name}</span>)}</div>
-        <p className="hint" style={{ marginTop: 10, marginBottom: 0 }}>Contact details are private. Requests go to {p.firstName} by text.</p>
+        {!self && <form action={startConversationAction} style={{ marginTop: 12 }}><input type="hidden" name="personId" value={p.id} /><button className="btn secondary sm">Message {p.firstName}</button></form>}
+        <p className="hint" style={{ marginTop: 10, marginBottom: 0 }}>Contact details are private. Message {p.firstName} here, or send a cover/trade request below.</p>
       </div>
 
       {!self && (

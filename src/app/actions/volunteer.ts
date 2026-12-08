@@ -167,3 +167,12 @@ export async function welcomeAvailabilityDoneAction() {
   redirect(`/?ok=${encodeURIComponent("You're all set. Welcome to the team!")}`);
 }
 
+
+export async function submitAvailabilityAction(fd: FormData) {
+  const u = await requireUser();
+  const month = str(fd, "month");
+  if (!/^\d{4}-\d{2}$/.test(month)) back("/time-off", { err: "Unknown month." });
+  const { submitAvailability, monthName } = await import("@/lib/availability");
+  await submitAvailability(u.id, month, str(fd, "note") || null);
+  back(`/time-off?month=${month}`, { ok: `Thanks, ${u.firstName} — your ${monthName(month)} availability is in.` });
+}

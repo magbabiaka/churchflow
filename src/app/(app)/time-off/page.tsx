@@ -3,7 +3,9 @@ import { requireUser } from "@/lib/auth";
 import { blockoutConflicts } from "@/lib/engine";
 import { fmtDateOnly, fmtLong, localDate } from "@/lib/tz";
 import { Empty, Flash } from "@/components/ui";
-import { addBlockoutAction, deleteBlockoutAction } from "@/app/actions/volunteer";
+import { addBlockoutAction, deleteBlockoutAction, submitAvailabilityAction } from "@/app/actions/volunteer";
+import { blockoutCovers } from "@/lib/engine";
+import { dueLabel, monthKey, monthName, nextMonthKey } from "@/lib/availability";
 import { ConfirmBtn } from "@/components/ConfirmBtn";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -24,6 +26,15 @@ export default async function TimeOff({ searchParams }: { searchParams: Promise<
   const tz = u.organization.timezone;
   const today = localDate(new Date(), tz);
   const blocks = await db.blockout.findMany({ where: { personId: u.id }, orderBy: { createdAt: "desc" } });
+  // Monthly availability: the month being asked about (next month, or ?month=).
+  const month = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? sp.month! : nextMonthKey(monthKey(new Date(), tz));
+  const [campaign, submission] = await Promise.all([
+    db.availabilityCampaign.findUnique({ where: { organizationId_month: { organizationId: u.organizationId, month } } }),
+    db.availabilitySubmission.findUnique({ where: { personId_month: { personId: u.id, month } } }),
+  ]);
+  const [my, mm] = month.split("-").map(Number);
+  const daysInMonth = new Date(Date.UTC(my, mm, 0)).getUTCDate();
+  const offDays = Array.from({ length: daysInMonth }, (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`).filter((d) => blocks.some((b) => blockoutCovers(b, d)));
   const active = blocks.filter((b) => b.weekday !== null ? !b.endDate || b.endDate >= today : (b.endDate || b.startDate || "") >= today);
 
   // Second step when the new time off collides with a date they're scheduled.
@@ -39,6 +50,23 @@ export default async function TimeOff({ searchParams }: { searchParams: Promise<
     <main className="narrow">
       <div className="page-head"><div><h1>Time off</h1><p className="muted" style={{ margin: 0 }}>Block dates you can&apos;t serve. You won&apos;t be scheduled on them.</p></div></div>
       <Flash sp={sp} />
+
+      {(campaign?.requestSentAt || submission) && (
+        <section className={`card ${submission?.submitted ? "tint" : "alert"}`}>
+          <h2>{monthName(month)} availability {submission?.submitted ? <span className="badge ok">Submitted</span> : <span className="badge warn">Due {dueLabel(u.organization, month)}</span>}</h2>
+          <p style={{ marginBottom: 6 }}>
+            {offDays.length
+              ? <>You&apos;re marked unavailable on <strong>{offDays.map((d) => fmtDateOnly(d).replace(/, \d{4}$/, "")).join(", ")}</strong>.</>
+              : <>You haven&apos;t blocked any dates in {monthName(month)}.</>}
+          </p>
+          <p className="hint">Add any dates you can&apos;t serve below first, then submit. You can still change things after submitting.</p>
+          <form action={submitAvailabilityAction} className="row" style={{ flexWrap: "nowrap" }}>
+            <input type="hidden" name="month" value={month} />
+            <input name="note" placeholder="Anything your team lead should know? (optional)" defaultValue={submission?.note ?? ""} />
+            <button className="btn">{submission?.submitted ? "Update" : offDays.length ? `Submit ${monthName(month)}` : `I'm available all of ${monthName(month)}`}</button>
+          </form>
+        </section>
+      )}
 
       {conflicts.length > 0 && (
         <div className="card alert">
