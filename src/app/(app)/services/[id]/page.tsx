@@ -6,7 +6,7 @@ import { availableFor } from "@/lib/engine";
 import { buildRoster } from "@/lib/lineup";
 import { fmtLong, localDate } from "@/lib/tz";
 import { blockoutCovers } from "@/lib/engine";
-import { StatusBadge } from "@/components/ui";
+import { DateBlock, StatusBadge } from "@/components/ui";
 
 // Service Day: who's serving, who's pending, open slots, and who's available.
 export default async function ServiceDay({ params }: { params: Promise<{ id: string }> }) {
@@ -31,9 +31,12 @@ export default async function ServiceDay({ params }: { params: Promise<{ id: str
   return (
     <main>
       <div className="page-head">
-        <div>
-          <h1>{s.name}</h1>
-          <p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, org.timezone)}</p>
+        <div className="row" style={{ gap: 14 }}>
+          <DateBlock date={s.startsAt} tz={org.timezone} />
+          <div>
+            <h1>{s.name}</h1>
+            <p className="muted" style={{ margin: 0 }}>{fmtLong(s.startsAt, org.timezone)}</p>
+          </div>
         </div>
         {isAdmin(u) && <Link className="btn secondary" href={`/admin/services/${s.id}`}>Manage roster</Link>}
       </div>
@@ -41,7 +44,16 @@ export default async function ServiceDay({ params }: { params: Promise<{ id: str
       <div className="grid two">
         {rows.map(({ p, available, unavailable, open }) => (
           <section className="card" key={p.id}>
-            <div className="spread"><h2 style={{ margin: 0 }}>{p.label}</h2>{open > 0 && <span className="badge red">{open} open</span>}</div>
+            <div className="spread">
+              <h2 style={{ margin: 0 }}>{p.label}</h2>
+              <span className="row" style={{ gap: 8 }}>
+                <span className="slots" aria-hidden>
+                  {p.people.map((x) => <span key={x.id} className={`slot ${x.status === "ACCEPTED" ? "on" : x.status === "DECLINING" ? "out" : "pend"}`} />)}
+                  {Array.from({ length: open }).map((_, i) => <span key={i} className="slot" />)}
+                </span>
+                {open > 0 && <span className="badge red">{open} open</span>}
+              </span>
+            </div>
             <ul className="list">
               {p.people.map((x) => (
                 <li key={x.id}><div className="grow">{x.name}{x.id === u.id && <span className="badge" style={{ marginLeft: 6 }}>You</span>}</div><StatusBadge status={x.status} /></li>

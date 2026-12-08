@@ -290,7 +290,7 @@ export async function assignAction(fd: FormData) {
   const serviceId = str(fd, "serviceId");
   const positionId = str(fd, "positionId");
   const personId = str(fd, "personId");
-  const ret = `/admin/services/${serviceId}`;
+  const ret = str(fd, "return") || `/admin/services/${serviceId}`;
   const pos = await db.position.findFirstOrThrow({ where: { id: positionId, organizationId: u.organizationId } });
   if (!canManageTeam(u, pos.teamId)) back(ret, { err: "You can't schedule that team." });
   if (!personId) back(ret, { err: "Pick someone." });
@@ -312,7 +312,7 @@ export async function removeAssignmentAction(fd: FormData) {
     await notify({ org: u.organization, person: a.person, kind: "assignment", sms: `${u.organization.smsPrefix}: You've been taken off ${a.position.name} – ${fmtService(a.service.startsAt, u.organization.timezone)}. No action needed.` });
   }
   await audit(u, "assignment.remove", { assignmentId: a.id });
-  back(`/admin/services/${a.serviceId}`, { ok: `${a.person.firstName} removed from ${a.position.name}.` });
+  back(str(fd, "return") || `/admin/services/${a.serviceId}`, { ok: `${a.person.firstName} removed from ${a.position.name}.` });
 }
 
 export async function markAcceptedAction(fd: FormData) {
@@ -434,4 +434,70 @@ export async function saveSettingsAction(fd: FormData) {
   });
   await audit(u, "settings.update", {});
   back("/admin/settings", { ok: "Settings saved." });
+}
+
+// ------------------------------------------------------------ schedule board
+
+export async function autoFillAction(fd: FormData) {
+  const u = await requireAdmin();
+  const ids = strs(fd, "serviceIds");
+  const { autoFill } = await import("@/lib/board");
+  const n = await autoFill(u.organization, ids, u.id, u.role === "ORG_ADMIN" ? null : u.leadTeamIds);
+  await audit(u, "schedule.autofill", { services: ids.length, filled: n });
+  back(str(fd, "return") || "/admin/schedule", { ok: n ? `Filled ${n} open slot${n === 1 ? "" : "s"} on draft services. Review, then publish.` : "No open slots could be filled — everyone qualified is busy, off, or already on." });
+}
+
+export async function publishManyAction(fd: FormData) {
+  const u = await requireAdmin();
+  const ids = strs(fd, "serviceIds");
+  let n = 0;
+  for (const id of ids) {
+    const s = await db.service.findFirst({ where: { id, organizationId: u.organizationId, publishedAt: null, startsAt: { gt: new Date() } } });
+    if (s) { await publishService(s.id, u.id); n++; }
+  }
+  back(str(fd, "return") || "/admin/schedule", { ok: n ? `Published ${n} service${n === 1 ? "" : "s"}. Everyone on them has been asked to confirm.` : "Nothing to publish." });
+}
+
+// ------------------------------------------------------------ admin control of a person's account
+
+export async function setTempPasswordAction(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  if (u.role !== "ORG_ADMIN" && (p.role === "ORG_ADMIN" || p.role === "TEAM_ADMIN")) back(`/admin/people/${p.id}`, { err: "Only an Org Admin can reset an admin's password." });
+  const pw = str(fd, "password");
+  if (pw.length < 8) back(`/admin/people/${p.id}`, { err: "Temporary password needs at least 8 characters." });
+  const { hashPassword } = await import("@/lib/auth");
+  await db.person.update({ where: { id: p.id }, data: { passwordHash: await hashPassword(pw), mustChangePassword: true } });
+  await audit(u, "person.tempPassword", { personId: p.id });
+  back(`/admin/people/${p.id}`, { ok: `Temporary password set for ${p.firstName}. Give it to them in person or by phone — they'll choose their own the first time they sign in.` });
+}
+
+export async function adminSmsAction(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  const on = str(fd, "sms") === "on";
+  await db.person.update({ where: { id: p.id }, data: { smsOptOutAt: on ? null : new Date(), ...(on ? { smsConsentSource: `Turned on by admin ${u.firstName} ${new Date().toISOString().slice(0, 10)}` } : {}) } });
+  await audit(u, on ? "person.sms.on" : "person.sms.off", { personId: p.id });
+  back(`/admin/people/${p.id}`, { ok: on ? "Texts turned on. (If they texted STOP, they must text START from their phone too.)" : "Texts turned off. They'll get email instead, if they have one." });
+}
+
+export async function adminAddBlockoutAction(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirstOrThrow({ where: { id: str(fd, "id"), organizationId: u.organizationId } });
+  const start = str(fd, "startDate"), end = str(fd, "endDate") || start;
+  if (!start || end < start) back(`/admin/people/${p.id}`, { err: "Pick a valid date range." });
+  await db.blockout.create({ data: { personId: p.id, startDate: start, endDate: end, note: str(fd, "note") || `Added by ${u.firstName}` } });
+  const { blockoutConflicts, declineAssignment } = await import("@/lib/engine");
+  const conflicts = await blockoutConflicts(p.id, { startDate: start, endDate: end, weekday: null, nthWeek: null }, u.organization.timezone);
+  for (const a of conflicts) if (!a.declineRequestedAt) await declineAssignment(a.id, p.id, { reason: "time off added by admin" });
+  await audit(u, "person.blockout.add", { personId: p.id, start, end });
+  back(`/admin/people/${p.id}`, { ok: conflicts.length ? `Time off added. ${p.firstName} was scheduled on ${conflicts.length} of those dates — a backup search has started.` : "Time off added." });
+}
+
+export async function adminDeleteBlockoutAction(fd: FormData) {
+  const u = await requireAdmin();
+  const b = await db.blockout.findFirstOrThrow({ where: { id: str(fd, "blockoutId"), person: { organizationId: u.organizationId } } });
+  await db.blockout.delete({ where: { id: b.id } });
+  await audit(u, "person.blockout.delete", { personId: b.personId });
+  back(`/admin/people/${b.personId}`, { ok: "Time off removed." });
 }

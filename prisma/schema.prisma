@@ -90,6 +90,7 @@ model Person {
   phoneCode        String?
   phoneCodeExpires DateTime?
   lastLoginAt      DateTime?
+  mustChangePassword Boolean @default(false)
   isTester         Boolean   @default(false)
   isTestBot        Boolean   @default(false)
   createdAt        DateTime  @default(now())

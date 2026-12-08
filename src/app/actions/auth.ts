@@ -27,6 +27,7 @@ export async function loginAction(fd: FormData) {
     back(`/login?next=${encodeURIComponent(next)}`, { err: p && !p.passwordHash ? "You haven't set a password yet — use “Text me a sign-in link”." : "That phone/email and password don't match." });
   }
   await createSession(p.id, p.organizationId);
+  if (p.mustChangePassword) redirect("/welcome?step=1&reset=1");
   redirect(next);
 }
 
@@ -51,7 +52,7 @@ export async function setPasswordAction(fd: FormData) {
   const next = str(fd, "next") || "/welcome?step=2";
   if (pw.length < 8) back("/welcome", { err: "Use at least 8 characters." });
   if (pw !== str(fd, "confirm")) back("/welcome", { err: "Passwords don't match." });
-  await db.person.update({ where: { id: u.id }, data: { passwordHash: await hashPassword(pw) } });
+  await db.person.update({ where: { id: u.id }, data: { passwordHash: await hashPassword(pw), mustChangePassword: false } });
   redirect(next);
 }
 

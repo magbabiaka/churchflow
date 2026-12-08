@@ -9,15 +9,15 @@ import { updateProfileAction } from "@/app/actions/volunteer";
 export default async function Welcome({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
   const u = await requireUser();
-  const step = u.passwordHash ? Number(sp.step ?? 2) : 1;
+  const step = !u.passwordHash || u.mustChangePassword ? 1 : Number(sp.step ?? 2);
   return (
     <main className="narrow">
       <div className="page-head"><div><h1>Welcome, {u.firstName}</h1><p className="muted" style={{ margin: 0 }}>Step {step} of 3</p></div></div>
       <Flash sp={sp} />
       {step === 1 && (
         <div className="card">
-          <h2>Create a password</h2>
-          <p className="muted">You&apos;ll sign in with your mobile number and this password.</p>
+          <h2>{u.mustChangePassword ? "Choose a new password" : "Create a password"}</h2>
+          <p className="muted">{u.mustChangePassword ? "You signed in with a temporary password. Pick your own to continue." : "You\u2019ll sign in with your mobile number and this password."}</p>
           <form action={setPasswordAction}>
             <input type="hidden" name="next" value="/welcome?step=2" />
             <div className="field"><label>Password</label><input name="password" type="password" minLength={8} autoComplete="new-password" required /></div>

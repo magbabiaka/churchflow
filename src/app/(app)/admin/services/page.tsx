@@ -2,7 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { fmtLong, localDate } from "@/lib/tz";
-import { Empty, Flash } from "@/components/ui";
+import { DateBlock, Empty, Flash } from "@/components/ui";
 import { createServiceAction } from "@/app/actions/admin";
 
 export default async function AdminServices({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -27,6 +27,7 @@ export default async function AdminServices({ searchParams }: { searchParams: Pr
                 const confirmed = s.assignments.filter((a) => a.status === "ACCEPTED" && !a.declineRequestedAt).length;
                 return (
                   <li key={s.id}>
+                    <DateBlock date={s.startsAt} tz={tz} />
                     <div className="grow"><Link href={`/admin/services/${s.id}`}><strong>{s.name}</strong></Link><div className="muted">{fmtLong(s.startsAt, tz)}</div></div>
                     {s.publishedAt ? <span className="badge ok">Published</span> : <span className="badge grey">Draft</span>}
                     <span className="badge">{s.assignments.length}/{need} assigned · {confirmed} confirmed</span>

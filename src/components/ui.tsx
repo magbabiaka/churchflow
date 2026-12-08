@@ -13,8 +13,35 @@ export function Flash({ sp }: { sp: Record<string, string | string[] | undefined
   );
 }
 
+function hue(s: string) {
+  let h = 0;
+  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h % 6;
+}
+
 export function Avatar({ p, lg }: { p: { firstName: string; lastName: string }; lg?: boolean }) {
-  return <span className={`avatar ${lg ? "lg" : ""}`}>{initials(p)}</span>;
+  return <span className={`avatar av${hue(p.firstName + p.lastName)} ${lg ? "lg" : ""}`}>{initials(p)}</span>;
+}
+
+/** Calendar-style date block (weekday / big day number / month) in the church's time zone. */
+export function DateBlock({ date, tz, className = "dateblock" }: { date: Date; tz: string; className?: string }) {
+  const f = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: tz, ...o }).format(date);
+  return (
+    <div className={className} aria-label={f({ weekday: "long", month: "long", day: "numeric" })}>
+      <div className="wd">{f({ weekday: "short" })}</div>
+      <div className="dd">{f({ day: "numeric" })}</div>
+      <div className="mo">{f({ month: "short" })}</div>
+    </div>
+  );
+}
+
+/** "today", "tomorrow", "in 5 days" */
+export function countdown(date: Date, tz: string) {
+  const day = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(d);
+  const a = new Date(day(new Date()) + "T00:00:00Z").getTime();
+  const b = new Date(day(date) + "T00:00:00Z").getTime();
+  const n = Math.round((b - a) / 86400000);
+  return n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`;
 }
 
 const statusMap: Record<string, [string, string]> = {

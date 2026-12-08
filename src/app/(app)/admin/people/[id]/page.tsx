@@ -6,7 +6,8 @@ import { formatPhone } from "@/lib/util";
 import { fmtDateOnly, fmtService } from "@/lib/tz";
 import { Avatar, Flash, StatusBadge } from "@/components/ui";
 import { ConfirmBtn } from "@/components/ConfirmBtn";
-import { invitePersonAction, saveMembershipAction, savePersonAction, setActiveAction } from "@/app/actions/admin";
+import { adminAddBlockoutAction, adminDeleteBlockoutAction, adminSmsAction, invitePersonAction, saveMembershipAction, savePersonAction, setActiveAction, setTempPasswordAction } from "@/app/actions/admin";
+import { TempPassword } from "@/components/TempPassword";
 
 const ROLES: [string, string, string][] = [
   ["VOLUNTEER", "Volunteer", "Self-service portal"],
@@ -100,10 +101,46 @@ export default async function PersonPage({ params, searchParams }: { params: Pro
           )}
         </section>
         <section className="card">
+          <h2>Sign-in &amp; access</h2>
+          <p className="muted" style={{ marginTop: -4 }}>{p.passwordHash ? `Has an account${p.lastLoginAt ? ` · last signed in ${fmtService(p.lastLoginAt, tz)}` : ""}.` : "Hasn't set up an account yet."}{p.mustChangePassword ? " Must choose a new password at next sign-in." : ""}</p>
+          <form action={invitePersonAction} style={{ marginBottom: 14 }}>
+            <input type="hidden" name="id" value={p.id} />
+            <button className="btn secondary sm">{p.passwordHash ? "Send a sign-in link" : "Send invite link"}</button>
+            <span className="hint" style={{ marginLeft: 8 }}>One-time link, valid 24 hours.</span>
+          </form>
+          <form action={setTempPasswordAction}>
+            <input type="hidden" name="id" value={p.id} />
+            <label>Set a temporary password</label>
+            <TempPassword />
+            <div className="hint">They sign in with their mobile number and this password, then must pick their own.</div>
+            <button className="btn sm" style={{ marginTop: 8 }}>Set temporary password</button>
+          </form>
+          <form action={adminSmsAction} style={{ marginTop: 16 }}>
+            <input type="hidden" name="id" value={p.id} />
+            <label className="check"><input type="checkbox" name="sms" defaultChecked={!p.smsOptOutAt} /> Send this person text messages</label>
+            <button className="btn ghost sm">Save</button>
+          </form>
+        </section>
+
+        <section className="card">
           <h2>Time off</h2>
           {p.blockouts.length === 0 ? <p className="muted">None.</p> : (
-            <ul className="list">{p.blockouts.map((b) => <li key={b.id}><div className="grow">{b.weekday !== null ? `Repeats on day ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][b.weekday]}${b.nthWeek ? ` (week ${b.nthWeek})` : ""}` : `${fmtDateOnly(b.startDate!)}${b.endDate && b.endDate !== b.startDate ? " – " + fmtDateOnly(b.endDate) : ""}`}{b.note && <div className="hint">{b.note}</div>}</div></li>)}</ul>
+            <ul className="list">{p.blockouts.map((b) => (
+              <li key={b.id}>
+                <div className="grow">{b.weekday !== null ? `Repeats on ${["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"][b.weekday]}${b.nthWeek ? ` (week ${b.nthWeek} of the month)` : ""}` : `${fmtDateOnly(b.startDate!)}${b.endDate && b.endDate !== b.startDate ? " – " + fmtDateOnly(b.endDate) : ""}`}{b.note && <div className="hint">{b.note}</div>}</div>
+                <form action={adminDeleteBlockoutAction}><input type="hidden" name="blockoutId" value={b.id} /><ConfirmBtn kind="ghost sm" message="Remove this time off?">Remove</ConfirmBtn></form>
+              </li>
+            ))}</ul>
           )}
+          <form action={adminAddBlockoutAction} style={{ marginTop: 12 }}>
+            <input type="hidden" name="id" value={p.id} />
+            <div className="fields">
+              <div className="field"><label>From</label><input type="date" name="startDate" required /></div>
+              <div className="field"><label>To (optional)</label><input type="date" name="endDate" /></div>
+            </div>
+            <div className="field"><label>Note (optional)</label><input name="note" placeholder="e.g. told me in person" /></div>
+            <button className="btn secondary sm">Add time off for {p.firstName}</button>
+          </form>
         </section>
       </div>
     </>

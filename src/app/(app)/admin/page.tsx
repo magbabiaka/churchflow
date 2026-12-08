@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { fmtService, fmtShort } from "@/lib/tz";
 import { buildRoster } from "@/lib/lineup";
-import { Empty, Flash } from "@/components/ui";
+import { DateBlock, Empty, Flash } from "@/components/ui";
 import { decidePositionRequestAction } from "@/app/actions/admin";
 
 export default async function AdminHome({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -36,8 +36,8 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
       <div className="page-head"><h1>Dashboard</h1></div>
       <Flash sp={sp} />
       <div className="grid three" style={{ marginBottom: 14 }}>
-        <div className="card"><div className="stat red">{declining.length}</div><div className="muted">Need a backup</div></div>
-        <div className="card"><div className="stat">{pendingCount}</div><div className="muted">Awaiting reply</div></div>
+        <div className="card"><div className="stat red">{declining.length}</div><div className="muted">Looking for a backup</div></div>
+        <div className="card"><div className="stat">{pendingCount}</div><div className="muted">Haven&apos;t replied yet</div></div>
         <div className="card"><div className="stat">{people}</div><div className="muted">Active people · {notSignedIn} not signed in yet</div></div>
       </div>
 
@@ -48,6 +48,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
             <ul className="list">
               {health.map(({ s, need, confirmed, open }) => (
                 <li key={s.id}>
+                  <DateBlock date={s.startsAt} tz={tz} />
                   <div className="grow"><Link href={`/admin/services/${s.id}`}><strong>{s.name}</strong></Link><div className="muted">{fmtService(s.startsAt, tz)}</div></div>
                   {!s.publishedAt && <span className="badge grey">Draft</span>}
                   {open > 0 && <span className="badge red">{open} open</span>}

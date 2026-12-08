@@ -60,6 +60,7 @@ export function AdminNav({ orgAdmin }: { orgAdmin: boolean }) {
   const path = usePathname();
   const links = [
     { href: "/admin", label: "Dashboard" },
+    { href: "/admin/schedule", label: "Schedule board" },
     { href: "/admin/services", label: "Services" },
     { href: "/admin/people", label: "People" },
     { href: "/admin/teams", label: "Teams & Positions" },
