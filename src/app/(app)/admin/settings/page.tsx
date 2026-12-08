@@ -33,6 +33,10 @@ export default async function Settings({ searchParams }: { searchParams: Promise
             <div className="field"><label>Evening before</label><H name="lineupEveningHour" value={o.lineupEveningHour} /></div>
             <div className="field"><label>Morning of</label><H name="lineupMorningHour" value={o.lineupMorningHour} /></div>
           </div>
+          <div className="field"><label>Reminder text before someone serves</label>
+            <select name="reminderHoursBefore" defaultValue={o.reminderHoursBefore}>{[[24, "1 day before"], [48, "2 days before"], [72, "3 days before"]].map(([h, l]) => <option key={h} value={h}>{l}</option>)}</select>
+            <div className="hint">Goes to everyone on a published service. People who haven&apos;t confirmed get YES/NO; confirmed people can still reply NO to find a backup.</div>
+          </div>
           <label className="check"><input type="checkbox" name="morningReminderIfSame" defaultChecked={o.morningReminderIfSame} /> Morning “see you today” reminder when nothing changed</label>
           <label className="check"><input type="checkbox" name="leadSwapSms" defaultChecked={o.leadSwapSms} /> Text team leads on every swap (otherwise in-app only)</label>
           <h2 style={{ marginTop: 16 }}>Quiet hours</h2>

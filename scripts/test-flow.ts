@@ -189,6 +189,25 @@ async function main() {
   ok(sent.includes(`${s5.id}:evening`), "scheduler sends the evening lineup at 7 PM the night before");
   ok((await lineupTick(eveningAt)).length === 0, "…and only once");
 
+  console.log("\n11. 2-day reminder to everyone serving; NO after confirming");
+  const r1 = await db.service.create({ data: { organizationId: org.id, name: "Reminder Service", startsAt: new Date(Date.now() + 40 * H) } });
+  await db.serviceNeed.create({ data: { serviceId: r1.id, positionId: audio.id, count: 1 } });
+  const ra = await createAssignment({ orgId: org.id, serviceId: r1.id, positionId: audio.id, personId: ada.id, force: true });
+  await publishService(r1.id);
+  await db.assignment.update({ where: { id: ra.id }, data: { status: "ACCEPTED", notifiedAt: new Date(Date.now() - 20 * H) } });
+  await processDeadlines(new Date());
+  const rem = await lastTo(ada.id, "reminder");
+  ok(rem?.body.includes("you're serving Audio") && rem.body.includes(`NO ${ra.refCode}`), "confirmed person got the 2-day reminder");
+  await processDeadlines(new Date());
+  ok((await db.message.count({ where: { personId: ada.id, kind: "reminder" } })) === 1, "reminder sent only once");
+  const notYet = await db.service.create({ data: { organizationId: org.id, name: "Far Service", startsAt: new Date(Date.now() + 60 * H) } });
+  const fa2 = await createAssignment({ orgId: org.id, serviceId: notYet.id, positionId: audio.id, personId: kemi.id, force: true });
+  await publishService(notYet.id);
+  await processDeadlines(new Date());
+  ok(!(await db.assignment.findUniqueOrThrow({ where: { id: fa2.id } })).remindedAt, "no reminder 60h out");
+  await handleInbound("+15550000002", `NO ${ra.refCode}`);
+  ok(!!(await db.assignment.findUniqueOrThrow({ where: { id: ra.id } })).declineRequestedAt, "NO after confirming starts the backup flow");
+
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();
   process.exit(fail ? 1 : 0);

@@ -1,0 +1,25 @@
+{
+  "_note": "TKCA tech positions, taken from the current scheduling form (Dec 2026). Order = display order. 'slots' = default people per service. 'replaces' maps the old Planning Center positions so qualifications and upcoming assignments carry over.",
+  "org": "tkca",
+  "renameTeams": { "Audio/Visual": "Audio" },
+  "teams": [
+    { "name": "Audio", "positions": [["Audio", 1], ["Sound", 1]] },
+    { "name": "Backup Crew", "positions": [["Stand-In", 4]] },
+    { "name": "Broadcast Moderator", "positions": [["YouTube", 1]] },
+    { "name": "Camera Crew", "positions": [["Camera 1 - FOH", 1], ["Camera 3 - KEYS CAM", 1], ["Camera 4 - CROWD CAM", 1], ["Camera 5 - ROVING CAM", 1], ["Camera 6 - GAL RIGHT", 1], ["Camera 7 - GAL LEFT", 1]] },
+    { "name": "Choir Schedule", "positions": [["Center & Choir Schedule", 1], ["Pastors Message", 1]] },
+    { "name": "Lights & Visual", "positions": [["Light Engineer", 1]] },
+    { "name": "Production", "positions": [["Camera Director", 1], ["Producer", 1]] },
+    { "name": "Stage Manager", "positions": [["Sanctuary Director", 1]] },
+    { "name": "Visual Engineer", "positions": [["Center Screen", 1], ["Choir Screen", 1]] }
+  ],
+  "replaces": {
+    "Camera": ["Camera Crew/Camera 1 - FOH", "Camera Crew/Camera 3 - KEYS CAM", "Camera Crew/Camera 4 - CROWD CAM", "Camera Crew/Camera 5 - ROVING CAM", "Camera Crew/Camera 6 - GAL RIGHT", "Camera Crew/Camera 7 - GAL LEFT"],
+    "Lights": ["Lights & Visual/Light Engineer"],
+    "Producer": ["Production/Producer"],
+    "Video Switcher": ["Production/Camera Director"],
+    "Lyrics": ["Visual Engineer/Center Screen", "Visual Engineer/Choir Screen"],
+    "Audio": ["Audio/Audio"],
+    "Sound": ["Audio/Sound"]
+  }
+}

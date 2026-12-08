@@ -60,14 +60,15 @@ export function AdminNav({ orgAdmin }: { orgAdmin: boolean }) {
   const path = usePathname();
   const links = [
     { href: "/admin", label: "Dashboard" },
-    { href: "/admin/schedule", label: "Schedule board" },
+    { href: "/admin/schedule", label: "Board" },
     { href: "/admin/services", label: "Services" },
     { href: "/admin/people", label: "People" },
-    { href: "/admin/teams", label: "Teams & Positions" },
+    { href: "/admin/serving", label: "Who serves where" },
+    { href: "/admin/teams", label: "Positions" },
     { href: "/admin/messages", label: "Messages" },
     { href: "/admin/outbox", label: "Outbox" },
-    ...(orgAdmin ? [{ href: "/admin/testing", label: "Beta testing" }] : []),
-    ...(orgAdmin ? [{ href: "/admin/settings", label: "Settings" }, { href: "/admin/audit", label: "Audit log" }] : []),
+    ...(orgAdmin ? [{ href: "/admin/testing", label: "Testing" }] : []),
+    ...(orgAdmin ? [{ href: "/admin/settings", label: "Settings" }, { href: "/admin/audit", label: "Audit" }] : []),
   ];
   return (
     <nav className="admin-nav">

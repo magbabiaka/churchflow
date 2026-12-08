@@ -446,25 +446,44 @@ export async function processDeadlines(now = new Date()) {
     escalated++;
   }
 
-  // 48h reminder for unanswered requests; 24h no-response alert to leads.
-  const pending = await db.assignment.findMany({
-    where: { status: "PENDING", declineRequestedAt: null, notifiedAt: { not: null }, service: { startsAt: { gt: now, lte: new Date(now.getTime() + 48 * HOUR) } } },
+  // Reminder to EVERYONE on a published service, N hours before (default 48 = 2 days).
+  // Unconfirmed people get YES/NO; confirmed people can still reply NO to start a backup search.
+  const maxHours = Math.max(48, ...(await db.organization.findMany({ select: { reminderHoursBefore: true } })).map((o) => o.reminderHoursBefore));
+  const upcoming = await db.assignment.findMany({
+    where: {
+      status: { not: "DECLINED" }, declineRequestedAt: null, remindedAt: null,
+      service: { publishedAt: { not: null }, startsAt: { gt: now, lte: new Date(now.getTime() + maxHours * HOUR) } },
+    },
     include: fullInclude,
   });
-  for (const a of pending) {
+  let reminders = 0;
+  for (const a of upcoming) {
     const org = await getOrg(a.organizationId);
-    const left = a.service.startsAt.getTime() - now.getTime();
-    if (!a.remindedAt && a.notifiedAt! < new Date(now.getTime() - 6 * HOUR)) {
-      await notify({ org, person: a.person, kind: "reminder",
-        sms: `${org.smsPrefix}: Reminder — you're on ${a.position.name} – ${fmtService(a.service.startsAt, org.timezone)}. Reply YES ${a.refCode} to confirm or NO ${a.refCode}.` });
-      await db.assignment.update({ where: { id: a.id }, data: { remindedAt: now } });
-    }
-    if (left <= 24 * HOUR && !a.noResponseAlertAt) {
-      await notifyLeads(org, a.position.teamId,
-        `${org.smsPrefix}: NO RESPONSE: ${fullName(a.person)} hasn't confirmed ${a.position.name} – ${fmtService(a.service.startsAt, org.timezone)}.`,
-        { link: `/admin/services/${a.serviceId}`, smsToo: true, kind: "escalation" });
-      await db.assignment.update({ where: { id: a.id }, data: { noResponseAlertAt: now } });
-    }
+    if (a.service.startsAt.getTime() - now.getTime() > org.reminderHoursBefore * HOUR) continue;
+    if (a.person.isTestBot) continue;
+    // Skip if they were only just asked (the request itself is the reminder).
+    if (a.status === "PENDING" && a.notifiedAt && a.notifiedAt > new Date(now.getTime() - 12 * HOUR)) continue;
+    const when = fmtService(a.service.startsAt, org.timezone);
+    const sms = a.status === "ACCEPTED"
+      ? `${org.smsPrefix}: Reminder — you're serving ${a.position.name} on ${when}. See you there! Can't make it anymore? Reply NO ${a.refCode} and pick a backup.`
+      : `${org.smsPrefix}: Reminder — you're scheduled for ${a.position.name} on ${when} and haven't confirmed. Reply YES ${a.refCode} to confirm or NO ${a.refCode} if you can't.`;
+    await notify({ org, person: a.person, kind: "reminder", sms });
+    await db.assignment.update({ where: { id: a.id }, data: { remindedAt: now } });
+    reminders++;
   }
-  return { escalated, expiredSwaps: expiredSwaps.length, reminders: pending.length };
+
+  // 24h before: alert leads about anyone who still hasn't replied.
+  const silent = await db.assignment.findMany({
+    where: { status: "PENDING", declineRequestedAt: null, notifiedAt: { not: null }, noResponseAlertAt: null, service: { startsAt: { gt: now, lte: new Date(now.getTime() + 24 * HOUR) } } },
+    include: fullInclude,
+  });
+  for (const a of silent) {
+    if (a.person.isTestBot) continue;
+    const org = await getOrg(a.organizationId);
+    await notifyLeads(org, a.position.teamId,
+      `${org.smsPrefix}: NO RESPONSE: ${fullName(a.person)} hasn't confirmed ${a.position.name} – ${fmtService(a.service.startsAt, org.timezone)}.`,
+      { link: `/admin/services/${a.serviceId}`, smsToo: true, kind: "escalation" });
+    await db.assignment.update({ where: { id: a.id }, data: { noResponseAlertAt: now } });
+  }
+  return { escalated, expiredSwaps: expiredSwaps.length, reminders };
 }

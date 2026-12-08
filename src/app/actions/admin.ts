@@ -103,7 +103,8 @@ export async function saveMembershipAction(fd: FormData) {
   const quals = new Set(strs(fd, "qual"));
   for (const t of teams) {
     if (!canManageTeam(u, t.id)) continue;
-    const isMember = member.has(t.id) || lead.has(t.id);
+    // Ticking any position on a team makes them a member of it.
+    const isMember = member.has(t.id) || lead.has(t.id) || t.positions.some((p) => quals.has(p.id));
     if (isMember) {
       const canLead = u.role === "ORG_ADMIN";
       await db.teamMembership.upsert({
@@ -430,6 +431,7 @@ export async function saveSettingsAction(fd: FormData) {
       quietEndHour: hr(str(fd, "quietEndHour"), o.quietEndHour),
       leadSwapSms: str(fd, "leadSwapSms") === "on",
       morningReminderIfSame: str(fd, "morningReminderIfSame") === "on",
+      reminderHoursBefore: [24, 48, 72].includes(Number(str(fd, "reminderHoursBefore"))) ? Number(str(fd, "reminderHoursBefore")) : o.reminderHoursBefore,
     },
   });
   await audit(u, "settings.update", {});
@@ -500,4 +502,33 @@ export async function adminDeleteBlockoutAction(fd: FormData) {
   await db.blockout.delete({ where: { id: b.id } });
   await audit(u, "person.blockout.delete", { personId: b.personId });
   back(`/admin/people/${b.personId}`, { ok: "Time off removed." });
+}
+
+// ------------------------------------------------------------ who-serves-where grid
+
+export async function saveGridAction(fd: FormData) {
+  const u = await requireAdmin();
+  const shownPeople = strs(fd, "people");
+  const shownPositions = strs(fd, "positions");
+  const checked = new Set(strs(fd, "q"));
+  const positions = await db.position.findMany({ where: { id: { in: shownPositions }, organizationId: u.organizationId } });
+  const editable = positions.filter((p) => canConfigureTeam(u, p.teamId) || canManageTeam(u, p.teamId));
+  const people = await db.person.findMany({ where: { id: { in: shownPeople }, organizationId: u.organizationId } });
+  let added = 0, removedN = 0;
+  for (const person of people) {
+    for (const p of editable) {
+      const want = checked.has(`${person.id}:${p.id}`);
+      const has = await db.qualification.findUnique({ where: { personId_positionId: { personId: person.id, positionId: p.id } } });
+      if (want && !has) { await db.qualification.create({ data: { personId: person.id, positionId: p.id } }); added++; }
+      if (!want && has) { await db.qualification.delete({ where: { id: has.id } }); removedN++; }
+    }
+    // Team membership follows positions (leads keep their membership).
+    for (const teamId of [...new Set(editable.map((p) => p.teamId))]) {
+      const any = await db.qualification.count({ where: { personId: person.id, position: { teamId, archivedAt: null } } });
+      if (any) await db.teamMembership.upsert({ where: { personId_teamId: { personId: person.id, teamId } }, update: {}, create: { personId: person.id, teamId } });
+      else await db.teamMembership.deleteMany({ where: { personId: person.id, teamId, isLead: false } });
+    }
+  }
+  await audit(u, "qualifications.grid", { added, removed: removedN });
+  back(str(fd, "return") || "/admin/serving", { ok: added || removedN ? `Saved — ${added} added, ${removedN} removed.` : "No changes." });
 }

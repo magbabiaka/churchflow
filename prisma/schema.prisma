@@ -59,6 +59,7 @@ model Organization {
   quietEndHour           Int      @default(7)
   leadSwapSms            Boolean  @default(false)
   morningReminderIfSame  Boolean  @default(true)
+  reminderHoursBefore    Int      @default(48)
   createdAt              DateTime @default(now())
 
   people      Person[]

@@ -29,13 +29,13 @@ type OpenItem =
   | { kind: "swap"; id: string; ref: string; label: string }
   | { kind: "position"; id: string; ref: string; label: string };
 
-export async function openItemsFor(personId: string): Promise<OpenItem[]> {
+export async function openItemsFor(personId: string, includeConfirmed = false): Promise<OpenItem[]> {
   const person = await db.person.findUniqueOrThrow({ where: { id: personId }, include: { organization: true, memberships: { where: { isLead: true } } } });
   const tz = person.organization.timezone;
   const now = new Date();
   const [assignments, swaps, posReqs] = await Promise.all([
     db.assignment.findMany({
-      where: { personId, status: "PENDING", declineRequestedAt: null, service: { startsAt: { gt: now } } },
+      where: { personId, status: includeConfirmed ? { in: ["PENDING", "ACCEPTED"] } : "PENDING", declineRequestedAt: null, service: { startsAt: { gt: now } } },
       include: { position: true, service: true }, orderBy: { service: { startsAt: "asc" } },
     }),
     db.swapRequest.findMany({
@@ -98,10 +98,17 @@ export async function handleInbound(fromRaw: string, body: string, opts: { reply
     return respond("Sorry, we didn't catch that. Reply YES or NO (with the Ref number if you have more than one request).");
   }
 
-  const items = await openItemsFor(person.id);
+  let items = await openItemsFor(person.id);
   let target: OpenItem | undefined;
   if (ref) target = items.find((i) => i.ref === ref);
   else if (items.length === 1) target = items[0];
+  // "NO 1234" after a reminder for something they already confirmed.
+  if (!target && intent === "NO") {
+    const withConfirmed = await openItemsFor(person.id, true);
+    if (ref) target = withConfirmed.find((i) => i.ref === ref);
+    else if (!items.length && withConfirmed.filter((i) => i.kind === "assignment").length === 1) target = withConfirmed.find((i) => i.kind === "assignment");
+    if (!target && !items.length) items = withConfirmed;
+  }
 
   if (!target) {
     if (!items.length) return respond("You don't have any open requests right now.");

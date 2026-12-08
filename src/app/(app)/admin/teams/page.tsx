@@ -22,7 +22,7 @@ export default async function Teams({ searchParams }: { searchParams: Promise<Re
 
   return (
     <>
-      <div className="page-head"><div><h1>Teams &amp; positions</h1><p className="muted" style={{ margin: 0 }}>Imported from Planning Center. ChurchFlow is now the source of truth.</p></div></div>
+      <div className="page-head"><div><h1>Teams &amp; positions</h1><p className="muted" style={{ margin: 0 }}>Add, rename or remove positions and set how many people each needs by default. To choose who can serve in each, use <a href="/admin/serving">Who serves where</a>.</p></div></div>
       <Flash sp={sp} />
 
       {reassign && (
