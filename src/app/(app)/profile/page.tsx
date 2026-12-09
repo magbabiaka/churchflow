@@ -12,6 +12,12 @@ export default async function Profile({ searchParams }: { searchParams: Promise<
     db.qualification.findMany({ where: { personId: u.id }, select: { positionId: true } }),
     db.positionRequest.findMany({ where: { personId: u.id, status: "PENDING" }, select: { positionId: true } }),
   ]);
+  const practiceTeams = (await db.testRound.findMany({ where: { organizationId: u.organizationId }, select: { practiceTeamId: true } })).map((r) => r.practiceTeamId).filter((x): x is string => !!x);
+  const otherTeams = await db.team.findMany({
+    where: { organizationId: u.organizationId, archivedAt: null, id: { notIn: [...memberships.map((m) => m.teamId), ...practiceTeams] } },
+    include: { positions: { where: { archivedAt: null }, orderBy: { sortOrder: "asc" } } },
+    orderBy: { sortOrder: "asc" },
+  });
   const has = new Set(quals.map((q) => q.positionId));
   const pending = new Set(requests.map((r) => r.positionId));
 
@@ -60,6 +66,28 @@ export default async function Profile({ searchParams }: { searchParams: Promise<
           </div>
         ))}
         {memberships.length === 0 && <p className="muted">You&apos;re not on a team yet. Your team lead will add you.</p>}
+        {memberships.length > 0 && memberships.every((m) => m.team.positions.every((p) => has.has(p.id))) && (
+          <p className="hint">You&apos;re approved for every position on your team{memberships.length > 1 ? "s" : ""}.</p>
+        )}
+        {otherTeams.some((t) => t.positions.length) && (
+          <details style={{ marginTop: 8 }}>
+            <summary><strong>Want to try something new?</strong> Request a position on another team</summary>
+            {otherTeams.filter((t) => t.positions.length).map((t) => (
+              <div key={t.id} style={{ margin: "10px 0" }}>
+                <h3>{t.name}</h3>
+                <div className="row">
+                  {t.positions.map((p) => has.has(p.id) ? (
+                    <span key={p.id} className="badge ok">✓ {p.name}</span>
+                  ) : pending.has(p.id) ? (
+                    <span key={p.id} className="badge warn">{p.name} · requested</span>
+                  ) : (
+                    <form key={p.id} action={requestPositionAction}><input type="hidden" name="positionId" value={p.id} /><button className="btn ghost sm">+ Request {p.name}</button></form>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </details>
+        )}
       </section>
 
       <section className="card">

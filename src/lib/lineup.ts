@@ -10,7 +10,7 @@ import { appUrl, fullName, hmac } from "./util";
 import { addDays, atLocalHour, fmtClock, fmtService, localDate } from "./tz";
 import type { Organization, Person } from "@prisma/client";
 
-export type RosterPerson = { id: string; name: string; first: string; status: "ACCEPTED" | "PENDING" | "DECLINING" };
+export type RosterPerson = { id: string; name: string; first: string; status: "ACCEPTED" | "PENDING" | "DECLINING"; bot?: boolean };
 export type RosterPosition = { id: string; name: string; label: string; teamId: string; team: string; need: number; people: RosterPerson[] };
 export type Roster = { positions: RosterPosition[] };
 
@@ -33,7 +33,7 @@ export async function buildRoster(serviceId: string): Promise<Roster> {
     const rp = add(a.position);
     order.set(a.positionId, a.position.team.sortOrder * 1000 + a.position.sortOrder);
     rp.people.push({
-      id: a.personId, name: fullName(a.person), first: a.person.firstName,
+      id: a.personId, name: fullName(a.person), first: a.person.firstName, bot: a.person.isTestBot || undefined,
       status: a.declineRequestedAt ? "DECLINING" : a.status === "ACCEPTED" ? "ACCEPTED" : "PENDING",
     });
   }

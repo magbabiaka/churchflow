@@ -268,3 +268,7 @@ details > summary { cursor: pointer; font-weight: 640; color: var(--primary); }
 .legal h2 { font-size: 1.08rem; margin: 22px 0 6px; }
 .legal p, .legal li { line-height: 1.6; }
 .legal ul { padding-left: 20px; margin: 6px 0; }
+
+/* Service day legend */
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 0 0 14px; }
+.legend > span { display: inline-flex; align-items: center; gap: 6px; }

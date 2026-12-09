@@ -411,10 +411,17 @@ export async function decidePositionRequest(requestId: string, approve: boolean,
   if (req.status !== "PENDING") throw new Error("Already decided.");
   const org = await getOrg(req.person.organizationId);
   await db.positionRequest.update({ where: { id: req.id }, data: { status: approve ? "ACCEPTED" : "DECLINED" } });
-  if (approve) await db.qualification.upsert({
-    where: { personId_positionId: { personId: req.personId, positionId: req.positionId } },
-    update: {}, create: { personId: req.personId, positionId: req.positionId },
-  });
+  if (approve) {
+    await db.qualification.upsert({
+      where: { personId_positionId: { personId: req.personId, positionId: req.positionId } },
+      update: {}, create: { personId: req.personId, positionId: req.positionId },
+    });
+    // Approving a position on another team also puts them on that team, so they can be scheduled.
+    await db.teamMembership.upsert({
+      where: { personId_teamId: { personId: req.personId, teamId: req.position.teamId } },
+      update: {}, create: { personId: req.personId, teamId: req.position.teamId },
+    });
+  }
   await notify({ org, person: req.person, kind: "position-request",
     sms: `${org.smsPrefix}: ${approve ? `You're approved for ${req.position.name}.` : `Your request for ${req.position.name} wasn't approved this time. Talk to your team lead.`}` });
   await audit(org.id, actorId, "position.request." + (approve ? "approve" : "deny"), { requestId });

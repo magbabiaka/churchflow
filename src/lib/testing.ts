@@ -19,8 +19,8 @@ export const TASKS: TestTask[] = [
     steps: ["Go to Schedule", "Find a practice assignment that says “Awaiting reply”", "Tap Accept"],
     expect: "It changes to “Confirmed” and a green message appears." },
   { key: "reply_text", title: "Confirm or decline by text", goal: "Replying YES/NO to a text should just work.",
-    steps: ["Open Testing → My texts", "Read the latest text the app sent you", "Reply YES (or NO) in the reply box, the same way you would by text"],
-    expect: "The app texts you back and your Schedule updates to match." },
+    steps: ["Open Testing → My texts", "Read the latest text the app sent you", "If texting is live, reply YES (or NO) from your phone's Messages app. If not, type it in the reply box at the top of My texts"],
+    expect: "You get an answer back (a text, or a green message at the top of My texts) and your Schedule updates to match." },
   { key: "decline_backup", title: "Say you can't make it and pick a backup", goal: "Declining should make it obvious you must find a backup, and finding one should be easy.",
     steps: ["On Schedule, tap “I can't make it” (or “Request a swap”) on a practice date", "Read the deadline", "Ask “Sam (Practice Bot)” or a teammate to cover"],
     expect: "You stay on the schedule until someone accepts. When they do, you're off that date and you get a confirmation." },
@@ -37,7 +37,7 @@ export const TASKS: TestTask[] = [
     steps: ["Go to Services", "Open a Practice Service", "Look at each position"],
     expect: "Confirmed, pending, open slots and available people are clear." },
   { key: "lineup", title: "Read the lineup text", goal: "The lineup text should be easy to read and changes should stand out.",
-    steps: ["Open Testing → My texts", "Find a lineup text (sent the evening before a practice service, or ask Bayo to send one)", "Open the “Full plan” link"],
+    steps: ["Open Testing → My texts", "Tap “Send me a sample lineup”", "Read it, then open the link at the end"],
     expect: "Only the final roster is listed; anything that changed is marked with *." },
   { key: "profile", title: "Update your profile", goal: "Fixing your own info should be self-service.",
     steps: ["Go to Profile", "Add or change your email", "Optionally request a new position"],
@@ -132,7 +132,14 @@ export async function setUpTester(roundId: string, personId: string) {
   const teamId = round.practiceTeamId;
   const positions = await db.position.findMany({ where: { teamId, archivedAt: null }, orderBy: { sortOrder: "asc" } });
   await db.teamMembership.upsert({ where: { personId_teamId: { personId, teamId } }, update: {}, create: { personId, teamId } });
-  for (const p of positions) await db.qualification.upsert({ where: { personId_positionId: { personId, positionId: p.id } }, update: {}, create: { personId, positionId: p.id } });
+  const qualify = (positionId: string) => db.qualification.upsert({ where: { personId_positionId: { personId, positionId } }, update: {}, create: { personId, positionId } });
+  // Keep the practice slot count honest: never show more people than the slot allows (testers read that as "backup").
+  const fitNeed = async (serviceId: string, positionId: string) => {
+    const assigned = await db.assignment.count({ where: { serviceId, positionId, status: { not: "DECLINED" } } });
+    const need = await db.serviceNeed.findUnique({ where: { serviceId_positionId: { serviceId, positionId } } });
+    if (!need) await db.serviceNeed.create({ data: { serviceId, positionId, count: assigned } });
+    else if (need.count < assigned) await db.serviceNeed.update({ where: { id: need.id }, data: { count: assigned } });
+  };
 
   const services = await db.service.findMany({ where: { organizationId: round.organizationId, isPractice: true, startsAt: { gt: new Date() } }, orderBy: { startsAt: "asc" }, include: { needs: true, assignments: { where: { status: { not: "DECLINED" } } } } });
   if (services.length === 0) return;
@@ -143,7 +150,12 @@ export async function setUpTester(roundId: string, personId: string) {
   for (const s of services) {
     if (given >= 2) break;
     const pos = positions[(testerCount + given) % positions.length];
-    try { await createAssignment({ orgId: round.organizationId, serviceId: s.id, positionId: pos.id, personId, force: true }); given++; } catch { /* skip */ }
+    try {
+      await qualify(pos.id);
+      await createAssignment({ orgId: round.organizationId, serviceId: s.id, positionId: pos.id, personId, force: true });
+      await fitNeed(s.id, pos.id);
+      given++;
+    } catch { /* skip */ }
   }
 
   // 2) The bot takes a slot on a practice date the tester is free and asks them to cover it.
@@ -152,7 +164,31 @@ export async function setUpTester(roundId: string, personId: string) {
   const mine = await db.assignment.findMany({ where: { personId, status: { not: "DECLINED" } }, select: { serviceId: true } });
   const free = services.find((s) => !mine.some((m) => m.serviceId === s.id)) ?? services[services.length - 1];
   const pos = positions[testerCount % positions.length];
+  await qualify(pos.id); // needed to be eligible to cover. Other practice positions stay open to request from Profile.
   const botA = await createAssignment({ orgId: round.organizationId, serviceId: free.id, positionId: pos.id, personId: bot.id, force: true });
+  await fitNeed(free.id, pos.id);
   await db.assignment.update({ where: { id: botA.id }, data: { status: "ACCEPTED" } });
   try { await requestCover({ assignmentId: botA.id, requesterId: bot.id, targetPersonId: personId }); } catch { /* tester not eligible — fine */ }
+}
+
+/** Send one tester a sample lineup for the next practice service (no snapshot, nobody else gets it). */
+export async function sendSampleLineup(personId: string) {
+  const { buildRoster, diffRosters, formatFull, lineupLink } = await import("./lineup");
+  const { sendSms } = await import("./messaging");
+  const { fmtService } = await import("./tz");
+  const person = await db.person.findUniqueOrThrow({ where: { id: personId }, include: { organization: true } });
+  if (!person.phone) throw new Error("Add a mobile number in Profile first.");
+  const recent = await db.message.findFirst({ where: { personId, kind: "lineup-sample", createdAt: { gt: new Date(Date.now() - 10 * 60_000) } } });
+  if (recent) throw new Error("A sample lineup was sent in the last 10 minutes. Check below.");
+  const org = person.organization;
+  const svc = await db.service.findFirst({
+    where: { organizationId: org.id, isPractice: true, startsAt: { gt: new Date() }, assignments: { some: { personId, status: { not: "DECLINED" } } } },
+    orderBy: { startsAt: "asc" },
+  }) ?? await db.service.findFirst({ where: { organizationId: org.id, isPractice: true, startsAt: { gt: new Date() } }, orderBy: { startsAt: "asc" } });
+  if (!svc) throw new Error("No upcoming practice service to build a lineup from.");
+  const roster = await buildRoster(svc.id);
+  const last = await db.lineupSnapshot.findFirst({ where: { serviceId: svc.id }, orderBy: { sentAt: "desc" } });
+  const changes = last ? diffRosters(last.roster as unknown as Parameters<typeof diffRosters>[1], roster) : [];
+  const { text } = formatFull(org, fmtService(svc.startsAt, org.timezone), roster, changes, lineupLink(svc.id));
+  await sendSms({ org, person, to: person.phone, body: text, kind: "lineup-sample", urgent: true });
 }

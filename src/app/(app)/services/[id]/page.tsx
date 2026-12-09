@@ -42,31 +42,41 @@ export default async function ServiceDay({ params }: { params: Promise<{ id: str
         {isAdmin(u) && <Link className="btn secondary" href={`/admin/services/${s.id}`}>Manage roster</Link>}
       </div>
       {s.notes && <div className="card tint" style={{ whiteSpace: "pre-wrap" }}>{s.notes}</div>}
+      <div className="legend hint" aria-label="What the coloured squares mean">
+        <span><span className="slot on" /> Confirmed</span>
+        <span><span className="slot pend" /> Waiting for a reply</span>
+        <span><span className="slot out" /> Can&apos;t make it (finding cover)</span>
+        <span><span className="slot" /> Open spot</span>
+        <span>Everyone listed under a position is serving. There are no backups.</span>
+      </div>
       {!s.publishedAt && <div className="flash info">This schedule hasn&apos;t been published yet — it may still change.</div>}
       <div className="grid two">
         {rows.map(({ p, available, unavailable, open }) => (
           <section className="card" key={p.id}>
             <div className="spread">
-              <h2 style={{ margin: 0 }}>{p.label}</h2>
+              <div>
+                <h2 style={{ margin: 0 }}>{p.label}</h2>
+                <div className="hint">{p.need ? `${p.need} needed` : "Not requested"} · {p.people.length} serving</div>
+              </div>
               <span className="row" style={{ gap: 8 }}>
-                <span className="slots" aria-hidden>
-                  {p.people.map((x) => <span key={x.id} className={`slot ${x.status === "ACCEPTED" ? "on" : x.status === "DECLINING" ? "out" : "pend"}`} />)}
-                  {Array.from({ length: open }).map((_, i) => <span key={i} className="slot" />)}
+                <span className="slots" role="img" aria-label={`${p.people.filter((x) => x.status === "ACCEPTED").length} confirmed, ${p.people.filter((x) => x.status === "PENDING").length} waiting, ${open} open`}>
+                  {p.people.map((x) => <span key={x.id} title={`${x.name}: ${x.status === "ACCEPTED" ? "confirmed" : x.status === "DECLINING" ? "can't make it" : "waiting for a reply"}`} className={`slot ${x.status === "ACCEPTED" ? "on" : x.status === "DECLINING" ? "out" : "pend"}`} />)}
+                  {Array.from({ length: open }).map((_, i) => <span key={i} title="Open spot" className="slot" />)}
                 </span>
                 {open > 0 && <span className="badge red">{open} open</span>}
               </span>
             </div>
             <ul className="list">
               {p.people.map((x) => (
-                <li key={x.id}><div className="grow">{x.name}{x.id === u.id && <span className="badge" style={{ marginLeft: 6 }}>You</span>}</div><StatusBadge status={x.status} /></li>
+                <li key={x.id}><div className="grow">{x.name}{x.id === u.id && <span className="badge" style={{ marginLeft: 6 }}>You</span>}{x.bot && <span className="badge grey" style={{ marginLeft: 6 }}>Test bot</span>}</div><StatusBadge status={x.status} /></li>
               ))}
               {Array.from({ length: open }).map((_, i) => (
-                <li key={`open-${i}`}><div className="grow muted">Open slot</div></li>
+                <li key={`open-${i}`}><div className="grow muted">Open spot</div></li>
               ))}
             </ul>
             <div style={{ marginTop: 10 }}>
               <div className="hint" style={{ fontWeight: 600 }}>Available ({available.length})</div>
-              <div className="muted" style={{ fontSize: 14 }}>{available.length ? available.map((a) => a.firstName + " " + a.lastName[0] + ".").join(", ") : "No one else free"}</div>
+              <div className="muted" style={{ fontSize: 14 }}>{available.length ? available.map((a) => /^[A-Za-z]/.test(a.lastName) ? `${a.firstName} ${a.lastName[0]}.` : `${a.firstName} ${a.lastName}`).join(", ") : "No one else free"}</div>
               {unavailable > 0 && <div className="hint">{unavailable} unavailable</div>}
             </div>
           </section>

@@ -5,7 +5,7 @@ import { smsLive } from "@/lib/messaging";
 import { fmtShort } from "@/lib/tz";
 import { formatPhone } from "@/lib/util";
 import { Empty, Flash } from "@/components/ui";
-import { testerReplyAction } from "@/app/actions/testing";
+import { sampleLineupAction, testerReplyAction } from "@/app/actions/testing";
 
 // Until real SMS is live, this shows the texts the app "sent" to you, and lets you reply as if from your phone.
 export default async function MyTexts({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -19,9 +19,12 @@ export default async function MyTexts({ searchParams }: { searchParams: Promise<
       <p><Link href="/test">← Checklist</Link></p>
       <div className="page-head"><div><h1>My texts</h1><p className="muted" style={{ margin: 0 }}>{live ? "Texting is live — these went to your phone." : `Texting isn't switched on yet, so this is what would have gone to ${formatPhone(u.phone)}.`}</p></div></div>
       <Flash sp={sp} />
+      {live && <div className="card tint"><strong>Texting is live.</strong> Reply from your phone&apos;s Messages app to the TKCA number. The answer comes back as a text and also shows up below.</div>}
+      <form action={sampleLineupAction} style={{ marginBottom: 12 }}><button className="btn secondary">Send me a sample lineup</button> <span className="hint">The real one goes out at {u.organization.lineupEveningHour > 12 ? u.organization.lineupEveningHour - 12 : u.organization.lineupEveningHour} PM the evening before you serve.</span></form>
       {!live && (
         <form action={testerReplyAction} className="card tint" style={{ position: "sticky", top: 70, zIndex: 5 }}>
           <label>Reply like you would by text</label>
+          <div className="hint" style={{ marginBottom: 6 }}>ChurchFlow&apos;s answer appears in green above and at the top of the list.</div>
           <div className="row" style={{ flexWrap: "nowrap" }}>
             <input name="body" placeholder="YES, NO, or YES 1234" required autoComplete="off" />
             <button className="btn">Send</button>

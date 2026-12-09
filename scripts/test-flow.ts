@@ -15,6 +15,7 @@ import { resolveAudience } from "../src/lib/broadcast";
 import { availabilityTick, submitAvailability, nextMonthKey, monthKey } from "../src/lib/availability";
 import { generateSeries } from "../src/lib/series";
 import { rotationInsights } from "../src/lib/insights";
+import { createRound, setUpTester, sendSampleLineup } from "../src/lib/testing";
 import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
 import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
 
@@ -29,6 +30,7 @@ async function reset() {
   if (!org) return;
   const where = { organizationId: org.id };
   await db.auditLog.deleteMany({ where });
+  await db.testRound.deleteMany({ where });
   await db.conversation.deleteMany({ where });
   await db.availabilityCampaign.deleteMany({ where });
   await db.message.deleteMany({ where });
@@ -273,6 +275,29 @@ async function main() {
   ok(!ins.insights.some((x) => x.person.id === joy.id), "people with little history aren't flagged");
   await db.insightDismissal.create({ data: { personId: ada.id, positionId: camera.id, until: new Date(Date.now() + 60 * 24 * H) } });
   ok(!(await rotationInsights(org.id)).insights.find((x) => x.person.id === ada.id)?.suggestions.some((x) => x.name === "Camera"), "'Not now' hides the suggestion");
+
+  console.log("\n16. Beta round 1 fixes");
+  const today = localDate(new Date(), tz);
+  const round = await createRound(org, { name: "Fix check", startDate: today, endDate: addDays(today, 30), leadId: ada.id });
+  const bt1 = await db.person.create({ data: { organizationId: org.id, firstName: "Tess", lastName: "Ter", phone: "+14045550961", isTester: true } });
+  const bt2 = await db.person.create({ data: { organizationId: org.id, firstName: "Tom", lastName: "Ter", phone: "+14045550962", isTester: true } });
+  await setUpTester(round.id, bt1.id);
+  await setUpTester(round.id, bt2.id);
+  const prSvcs = await db.service.findMany({ where: { organizationId: org.id, isPractice: true }, include: { needs: true, assignments: { where: { status: { not: "DECLINED" } } } } });
+  const overfilled = prSvcs.flatMap((sv) => sv.needs.filter((n) => sv.assignments.filter((a) => a.positionId === n.positionId).length > n.count));
+  const orphan = prSvcs.flatMap((sv) => sv.assignments.filter((a) => !sv.needs.some((n) => n.positionId === a.positionId)));
+  ok(overfilled.length === 0 && orphan.length === 0, "practice services never show more people than spots (no fake 'backup')");
+  const prPositions = await db.position.count({ where: { teamId: round.practiceTeamId! } });
+  const t1Quals = await db.qualification.count({ where: { personId: bt1.id, position: { teamId: round.practiceTeamId! } } });
+  ok(t1Quals < prPositions, `tester has a practice position left to request (${t1Quals}/${prPositions} approved)`);
+  const roster = await buildRoster(prSvcs.find((sv) => sv.assignments.some((a) => a.personId !== bt1.id && a.personId !== bt2.id))?.id ?? prSvcs[0].id);
+  ok(roster.positions.some((p) => p.people.some((x) => x.bot)), "the practice bot is flagged on the roster");
+  await sendSampleLineup(bt1.id);
+  const sample = await lastTo(bt1.id, "lineup-sample");
+  ok(!!sample && sample.body.includes("http"), "tester can get a sample lineup on demand");
+  ok(await sendSampleLineup(bt1.id).then(() => false, () => true), "sample lineup is rate-limited (10 min)");
+  const betaReply = await handleInbound(bt1.phone!, "YES", { reply: false });
+  ok(typeof betaReply === "string" && betaReply.length > 0, `text reply returns an answer to show the tester ("${betaReply.slice(0, 40)}…")`);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();

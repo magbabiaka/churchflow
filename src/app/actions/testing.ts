@@ -129,8 +129,15 @@ export async function testerReplyAction(fd: FormData) {
   if (!u.phone) back("/test/texts", { err: "Add a mobile number in Profile first." });
   const body = str(fd, "body");
   if (!body) back("/test/texts", {});
-  await handleInbound(u.phone, body);
-  back("/test/texts", {});
+  const reply = await handleInbound(u.phone, body);
+  back("/test/texts", { ok: `ChurchFlow replied: ${reply}` });
+}
+
+export async function sampleLineupAction() {
+  const u = await requireUser("/test/texts");
+  const { sendSampleLineup } = await import("@/lib/testing");
+  try { await sendSampleLineup(u.id); } catch (e) { back("/test/texts", { err: (e as Error).message }); }
+  back("/test/texts", { ok: smsLive() ? "Sample lineup sent to your phone. It's also shown below." : "Sample lineup added below." });
 }
 
 // ------------------------------------------------------------ admin
