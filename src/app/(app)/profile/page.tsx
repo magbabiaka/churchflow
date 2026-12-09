@@ -2,7 +2,8 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { formatPhone } from "@/lib/util";
 import { Avatar, Flash } from "@/components/ui";
-import { requestPositionAction, smsPrefsAction, updateProfileAction, verifyPhoneAction } from "@/app/actions/volunteer";
+import { requestPositionAction, smsPrefsAction, updateProfileAction, verifyPhoneAction, uploadMyPhotoAction, removeMyPhotoAction } from "@/app/actions/volunteer";
+import { PhotoPicker } from "@/components/PhotoPicker";
 
 export default async function Profile({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
@@ -23,7 +24,8 @@ export default async function Profile({ searchParams }: { searchParams: Promise<
 
   return (
     <main className="narrow">
-      <div className="page-head"><div className="row"><Avatar p={u} lg /><div><h1 style={{ margin: 0 }}>{u.firstName} {u.lastName}</h1><span className="muted">{u.role.replace("_", " ").toLowerCase()}</span></div></div>
+      <div className="page-head"><div className="row"><Avatar p={u} lg /><div><h1 style={{ margin: 0 }}>{u.firstName} {u.lastName}</h1><span className="muted">{u.role.replace("_", " ").toLowerCase()}</span>
+        <div style={{ marginTop: 8 }}><PhotoPicker hasPhoto={u.photoVersion > 0} upload={uploadMyPhotoAction} remove={removeMyPhotoAction} /></div></div></div>
         <form action="/logout" method="post"><button className="btn secondary sm">Sign out</button></form></div>
       <Flash sp={sp} />
 

@@ -176,3 +176,32 @@ export async function submitAvailabilityAction(fd: FormData) {
   await submitAvailability(u.id, month, str(fd, "note") || null);
   back(`/time-off?month=${month}`, { ok: `Thanks, ${u.firstName} — your ${monthName(month)} availability is in.` });
 }
+
+// ------------------------------------------------------------ profile photo
+
+export async function uploadMyPhotoAction(fd: FormData) {
+  const u = await requireUser();
+  const { savePhoto } = await import("@/lib/photos");
+  try { await savePhoto(u.id, fd.get("photo") as File); return { ok: true, message: "Photo saved." }; }
+  catch (e) { return { ok: false, message: (e as Error).message }; }
+}
+
+export async function removeMyPhotoAction() {
+  const u = await requireUser();
+  const { removePhoto } = await import("@/lib/photos");
+  await removePhoto(u.id);
+  return { ok: true, message: "Photo removed." };
+}
+
+// ------------------------------------------------------------ first sign-in tour
+
+export async function markTourSeenAction() {
+  const u = await requireUser();
+  await db.person.update({ where: { id: u.id }, data: { tourSeenAt: new Date() } });
+}
+
+export async function replayTourAction() {
+  const u = await requireUser();
+  await db.person.update({ where: { id: u.id }, data: { tourSeenAt: null } });
+  redirect("/");
+}

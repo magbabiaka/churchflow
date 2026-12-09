@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import { db } from "../src/lib/db";
 import {
   createAssignment, publishService, requestCover, proposeTrade, respondSwap, processDeadlines,
-  availableFor, checkEligible, declineDeadline,
+  availableFor, checkEligible, declineDeadline, acceptAssignment,
 } from "../src/lib/engine";
 import { handleInbound, parseReply } from "../src/lib/inbound";
 import { buildRoster, diffRosters, sendEvening, sendMorning, lineupTick } from "../src/lib/lineup";
@@ -16,6 +16,9 @@ import { availabilityTick, submitAvailability, nextMonthKey, monthKey } from "..
 import { generateSeries } from "../src/lib/series";
 import { rotationInsights } from "../src/lib/insights";
 import { createRound, setUpTester, sendSampleLineup } from "../src/lib/testing";
+import { personalReminders, noticeBars, barsFor } from "../src/lib/notices";
+import { savePhoto, removePhoto } from "../src/lib/photos";
+import { helpTopics } from "../src/lib/help";
 import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
 import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
 
@@ -31,6 +34,7 @@ async function reset() {
   const where = { organizationId: org.id };
   await db.auditLog.deleteMany({ where });
   await db.testRound.deleteMany({ where });
+  await db.notice.deleteMany({ where });
   await db.conversation.deleteMany({ where });
   await db.availabilityCampaign.deleteMany({ where });
   await db.message.deleteMany({ where });
@@ -298,6 +302,50 @@ async function main() {
   ok(await sendSampleLineup(bt1.id).then(() => false, () => true), "sample lineup is rate-limited (10 min)");
   const betaReply = await handleInbound(bt1.phone!, "YES", { reply: false });
   ok(typeof betaReply === "string" && betaReply.length > 0, `text reply returns an answer to show the tester ("${betaReply.slice(0, 40)}…")`);
+
+  console.log("\n17. Notice bar, photos, help");
+  const full = (id: string) => db.person.findUniqueOrThrow({ where: { id }, include: { organization: true } });
+  const nsvc = await svc(23);
+  const na = await createAssignment({ orgId: org.id, serviceId: nsvc.id, positionId: camera.id, personId: femi.id });
+  await publishService(nsvc.id);
+  // Answer anything else Femi had open, so this date is the only one waiting.
+  for (const o of await db.assignment.findMany({ where: { personId: femi.id, status: "PENDING", id: { not: na.id } } })) await db.assignment.update({ where: { id: o.id }, data: { status: "ACCEPTED" } });
+  let kb = await personalReminders(await full(femi.id));
+  ok(kb.some((b) => b.key === `pending-${na.id}` && b.href === "/"), `unanswered date shows as a personal reminder (${kb.map((b) => b.key).join(",") || "none"})`);
+  await acceptAssignment(na.id, femi.id);
+  kb = await personalReminders(await full(femi.id));
+  ok(!kb.some((b) => b.key.startsWith("pending-")), "…and disappears once answered");
+  const nowD = new Date();
+  const mkNotice = (level: "INFO" | "URGENT", ids: string[], extra: object = {}) => db.notice.create({ data: {
+    organizationId: org.id, authorId: lead.id, body: `${level} test notice`, level, audienceLabel: "test",
+    endsAt: new Date(nowD.getTime() + 86400e3), dismissible: level !== "URGENT", ...extra,
+    recipients: { create: ids.map((personId) => ({ personId })) } } });
+  const info = await mkNotice("INFO", [kemi.id, joy.id]);
+  const urgent = await mkNotice("URGENT", [kemi.id]);
+  await mkNotice("INFO", [kemi.id], { startsAt: new Date(nowD.getTime() + 3600e3) });
+  await mkNotice("INFO", [kemi.id], { endsAt: new Date(nowD.getTime() - 60e3), startsAt: new Date(nowD.getTime() - 7200e3) });
+  const kn = await noticeBars(kemi.id);
+  ok(kn.length === 2 && kn[0].level === "urgent", "only live notices show, urgent first (future and ended ones hidden)");
+  ok(!kn[0].dismissible && kn[1].dismissible, "urgent notices can't be hidden; info can");
+  ok((await db.noticeRecipient.count({ where: { noticeId: info.id, seenAt: { not: null } } })) === 1, "seen is tracked per person (Kemi yes, Joy not yet)");
+  ok(!(await noticeBars(ada.id)).length, "people outside the audience don't see it");
+  await db.noticeRecipient.update({ where: { noticeId_personId: { noticeId: info.id, personId: kemi.id } }, data: { dismissedAt: new Date() } });
+  ok((await noticeBars(kemi.id)).every((b) => b.noticeId !== info.id), "a hidden notice stays hidden");
+  const allBars = await barsFor(await full(kemi.id));
+  ok(allBars[0].noticeId === urgent.id, "urgent admin notice goes ahead of personal reminders");
+
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]);
+  await savePhoto(joy.id, new File([jpeg], "a.jpg", { type: "image/jpeg" }));
+  const pv = (await db.person.findUniqueOrThrow({ where: { id: joy.id } })).photoVersion;
+  ok(pv > 0 && !!(await db.personPhoto.findUnique({ where: { personId: joy.id } })), "photo saved and avatar version set");
+  ok(await savePhoto(joy.id, new File([new TextEncoder().encode("<script>alert(1)</script>")], "x.jpg", { type: "image/jpeg" })).then(() => false, () => true), "a file that isn't really an image is refused");
+  ok(await savePhoto(joy.id, new File([new Uint8Array(500 * 1024)], "big.jpg", { type: "image/jpeg" })).then(() => false, () => true), "an oversized upload is refused");
+  await removePhoto(joy.id);
+  ok((await db.person.findUniqueOrThrow({ where: { id: joy.id } })).photoVersion === 0, "photo removed → back to initials");
+
+  const topics = helpTopics(org);
+  ok(topics.length === 7 && topics.every((t) => t.steps.length <= 4), "help guide: 7 tasks, 4 steps or fewer each");
+  ok(topics.every((t) => t.steps.every((st) => st.text.split(/\s+/).length <= 14)), "help guide: every step is short");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();

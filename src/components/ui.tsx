@@ -19,7 +19,14 @@ function hue(s: string) {
   return h % 6;
 }
 
-export function Avatar({ p, lg }: { p: { firstName: string; lastName: string }; lg?: boolean }) {
+export function Avatar({ p, lg }: { p: { id?: string; firstName: string; lastName: string; photoVersion?: number }; lg?: boolean }) {
+  if (p.id && p.photoVersion) {
+    return (
+      <span className={`avatar photo ${lg ? "lg" : ""}`}>
+        <img src={`/api/photo/${p.id}?v=${p.photoVersion}`} alt="" loading="lazy" decoding="async" />
+      </span>
+    );
+  }
   return <span className={`avatar av${hue(p.firstName + p.lastName)} ${lg ? "lg" : ""}`}>{initials(p)}</span>;
 }
 

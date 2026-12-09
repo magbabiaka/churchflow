@@ -114,6 +114,10 @@ model Person {
   availability     AvailabilitySubmission[]
   testSurveys      TestSurvey[]
   bugReports       BugReport[]
+  noticesSeen      NoticeRecipient[]
+  photo            PersonPhoto?
+  photoVersion     Int       @default(0)   // bumps on change so browsers fetch the new picture
+  tourSeenAt       DateTime?               // first sign-in tour shown
 
   @@unique([organizationId, phone])
   @@index([organizationId])
@@ -552,4 +556,56 @@ model InsightDismissal {
   createdAt  DateTime @default(now())
 
   @@unique([personId, positionId])
+}
+
+// ---------------------------------------------------------------- notices (top-of-page bar)
+
+enum NoticeLevel {
+  INFO
+  IMPORTANT
+  URGENT
+}
+
+model Notice {
+  id             String      @id @default(cuid())
+  organizationId String
+  authorId       String
+  body           String
+  level          NoticeLevel @default(INFO)
+  linkUrl        String?
+  linkLabel      String?
+  startsAt       DateTime    @default(now())
+  endsAt         DateTime
+  dismissible    Boolean     @default(true)
+  audienceLabel  String
+  broadcastId    String?     // set when it was also texted
+  archivedAt     DateTime?
+  createdAt      DateTime    @default(now())
+  recipients     NoticeRecipient[]
+
+  @@index([organizationId, endsAt])
+}
+
+model NoticeRecipient {
+  id          String    @id @default(cuid())
+  noticeId    String
+  notice      Notice    @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  personId    String
+  person      Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  seenAt      DateTime?
+  dismissedAt DateTime?
+
+  @@unique([noticeId, personId])
+  @@index([personId])
+}
+
+// ---------------------------------------------------------------- profile photos
+// Resized on the phone to 320×320 WebP/JPEG (~15–40 KB) before upload, so the database stays small.
+
+model PersonPhoto {
+  personId  String   @id
+  person    Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  mime      String
+  data      Bytes
+  updatedAt DateTime @updatedAt
 }

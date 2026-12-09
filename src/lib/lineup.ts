@@ -103,8 +103,13 @@ export function formatFull(org: Organization, when: string, roster: Roster, chan
   const open: string[] = [];
   for (const p of roster.positions) {
     const confirmed = p.people.filter((x) => x.status === "ACCEPTED");
-    const names = confirmed.map((x) => x.first + (changedIds.has(x.id) ? "*" : ""));
-    lines.push(`${p.label}: ${names.length ? names.join(", ") : "—"}`);
+    // Confirmed people first, then anyone still deciding, so a "* changed" note always has a name to point at.
+    const names = [
+      ...confirmed.map((x) => x.first + (changedIds.has(x.id) ? "*" : "")),
+      ...p.people.filter((x) => x.status === "PENDING").map((x) => `${x.first}${changedIds.has(x.id) ? "*" : ""} (unconfirmed)`),
+      ...p.people.filter((x) => x.status === "DECLINING").map((x) => `${x.first} (finding cover)`),
+    ];
+    lines.push(`${p.label}: ${names.length ? names.join(", ") : "open"}`);
     const missing = Math.max(p.need, p.people.length) - confirmed.length;
     if (missing > 0) {
       const unconfirmed = p.people.length - confirmed.length;

@@ -670,3 +670,33 @@ export async function dismissInsightAction(fd: FormData) {
   await db.insightDismissal.upsert({ where: { personId_positionId: { personId, positionId } }, update: { until }, create: { personId, positionId, until } });
   back("/admin/insights", { ok: "Hidden for 60 days." });
 }
+
+// ------------------------------------------------------------ profile photos (admin)
+
+async function photoTarget(fd: FormData) {
+  const u = await requireAdmin();
+  const p = await db.person.findFirst({ where: { id: str(fd, "personId"), organizationId: u.organizationId }, include: { memberships: true } });
+  if (!p) return { u, p: null };
+  // Team admins and leads can only change photos for people on their teams.
+  if (u.role !== "ORG_ADMIN" && !p.memberships.some((m) => u.leadTeamIds.includes(m.teamId))) return { u, p: null };
+  return { u, p };
+}
+
+export async function adminUploadPhotoAction(fd: FormData) {
+  const { u, p } = await photoTarget(fd);
+  if (!p) return { ok: false, message: "You can't change this person's photo." };
+  const { savePhoto } = await import("@/lib/photos");
+  try { await savePhoto(p.id, fd.get("photo") as File); }
+  catch (e) { return { ok: false, message: (e as Error).message }; }
+  await audit(u, "photo.replace", { personId: p.id });
+  return { ok: true, message: "Photo saved." };
+}
+
+export async function adminRemovePhotoAction(fd: FormData) {
+  const { u, p } = await photoTarget(fd);
+  if (!p) return { ok: false, message: "You can't change this person's photo." };
+  const { removePhoto } = await import("@/lib/photos");
+  await removePhoto(p.id);
+  await audit(u, "photo.remove", { personId: p.id });
+  return { ok: true, message: "Photo removed." };
+}

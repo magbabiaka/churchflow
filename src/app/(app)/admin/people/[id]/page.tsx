@@ -6,8 +6,9 @@ import { formatPhone } from "@/lib/util";
 import { fmtDateOnly, fmtService } from "@/lib/tz";
 import { Avatar, Flash, StatusBadge } from "@/components/ui";
 import { ConfirmBtn } from "@/components/ConfirmBtn";
-import { adminAddBlockoutAction, adminDeleteBlockoutAction, adminSmsAction, invitePersonAction, saveMembershipAction, savePersonAction, setActiveAction, setTempPasswordAction } from "@/app/actions/admin";
+import { adminRemovePhotoAction, adminUploadPhotoAction, adminAddBlockoutAction, adminDeleteBlockoutAction, adminSmsAction, invitePersonAction, saveMembershipAction, savePersonAction, setActiveAction, setTempPasswordAction } from "@/app/actions/admin";
 import { TempPassword } from "@/components/TempPassword";
+import { PhotoPicker } from "@/components/PhotoPicker";
 
 const ROLES: [string, string, string][] = [
   ["VOLUNTEER", "Volunteer", "Self-service portal"],
@@ -39,7 +40,8 @@ export default async function PersonPage({ params, searchParams }: { params: Pro
       <p><Link href="/admin/people">← People</Link></p>
       <div className="page-head">
         <div className="row"><Avatar p={p} lg /><div><h1 style={{ margin: 0 }}>{p.firstName} {p.lastName}</h1>
-          <span className="muted">{formatPhone(p.phone) || "No phone"} · {p.email || "No email"}</span></div></div>
+          <span className="muted">{formatPhone(p.phone) || "No phone"} · {p.email || "No email"}</span>
+          <div style={{ marginTop: 8 }}><PhotoPicker personId={p.id} hasPhoto={p.photoVersion > 0} upload={adminUploadPhotoAction} remove={adminRemovePhotoAction} /></div></div></div>
         <div className="row">
           <form action={invitePersonAction}><input type="hidden" name="id" value={p.id} /><button className="btn secondary">{p.passwordHash ? "Send sign-in link" : "Send invite"}</button></form>
         </div>
