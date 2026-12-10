@@ -13,6 +13,11 @@ export default async function Team({ searchParams }: { searchParams: Promise<Rec
     orderBy: { sortOrder: "asc" },
   });
   const q = (sp.q ?? "").toLowerCase();
+  // People added (e.g. from Planning Center) who haven't been put on a team yet still belong in the directory.
+  const unplaced = (await db.person.findMany({
+    where: { organizationId: u.organizationId, active: true, isTestBot: false, memberships: { none: {} } },
+    orderBy: { firstName: "asc" },
+  })).filter((p) => !q || `${p.firstName} ${p.lastName}`.toLowerCase().includes(q));
   return (
     <main className="narrow">
       <div className="page-head"><div><h1>Team</h1><p className="muted" style={{ margin: 0 }}>Tap someone to ask them to cover or trade.</p></div></div>
@@ -44,6 +49,23 @@ export default async function Team({ searchParams }: { searchParams: Promise<Rec
           </section>
         );
       })}
+      {unplaced.length > 0 && (
+        <section className="card">
+          <h2>Not on a team yet <span className="badge grey">{unplaced.length}</span></h2>
+          <p className="hint">Their team lead hasn&apos;t given them positions yet. You can still message them.</p>
+          <ul className="list">
+            {unplaced.map((p) => (
+              <li key={p.id}>
+                <Avatar p={p} />
+                <div className="grow">
+                  <Link href={`/team/${p.id}`}><strong>{p.firstName} {p.lastName}</strong></Link>
+                  {p.id === u.id && <span className="badge grey" style={{ marginLeft: 6 }}>You</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }

@@ -22,7 +22,8 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<Re
     orderBy: { conversation: { lastMessageAt: "desc" } },
   });
   const teammates = await db.person.findMany({
-    where: { organizationId: u.organizationId, active: true, id: { not: u.id }, memberships: { some: {} } },
+    // Everyone in the church can be messaged, including people who haven't been put on a team yet.
+    where: { organizationId: u.organizationId, active: true, isTestBot: false, id: { not: u.id } },
     orderBy: { firstName: "asc" },
   });
   const convs = mine.filter((m) => m.conversation.messages.length);
