@@ -118,6 +118,7 @@ model Person {
   photo            PersonPhoto?
   photoVersion     Int       @default(0)   // bumps on change so browsers fetch the new picture
   tourSeenAt       DateTime?               // first sign-in tour shown
+  sessionVersion   Int       @default(0)   // bumped on password reset: signs out every other device
 
   @@unique([organizationId, phone])
   @@index([organizationId])
@@ -298,6 +299,7 @@ model Invite {
   person    Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
   tokenHash String    @unique
   channel   String
+  purpose   String    @default("invite") // "invite" (first sign-in / sign-in link, 24h) or "reset" (forgot password, 1h)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())

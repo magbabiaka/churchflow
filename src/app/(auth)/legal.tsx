@@ -1,3 +1,4 @@
+import { AuthLogo } from "@/components/AuthLogo";
 import Link from "next/link";
 import { db } from "@/lib/db";
 
@@ -14,7 +15,7 @@ export function LegalShell({ title, updated, children }: { title: string; update
   return (
     <div className="auth" style={{ alignItems: "flex-start" }}>
       <div className="box" style={{ maxWidth: 720 }}>
-        <img className="logo" src="/brand/tkca-logo-full.png" alt="The King's Court Atlanta" />
+        <AuthLogo />
         <div className="card legal">
           <h1>{title}</h1>
           <p className="muted">Last updated {updated}</p>

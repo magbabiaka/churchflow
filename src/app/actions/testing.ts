@@ -36,7 +36,7 @@ export async function joinAction(code: string, fd: FormData) {
       await db.person.update({ where: { id: existing.id }, data: { isTester: true } });
       await setUpTester(round.id, existing.id);
     }
-    await sendInvite(existing.id, "login");
+    await sendInvite(existing.id, "signin");
     back(`/join/${code}`, { info: "You already have an account. We sent you a sign-in link — or sign in with your password." });
   }
   const p = await db.person.create({
@@ -179,4 +179,40 @@ export async function bugStatusAction(fd: FormData) {
   const u = await requireOrgAdmin();
   await db.bugReport.updateMany({ where: { id: str(fd, "id"), person: { organizationId: u.organizationId } }, data: { status: str(fd, "status") } });
   back("/admin/testing#bugs", {});
+}
+
+// ------------------------------------------------------------ finishing the beta
+
+export async function mergePeopleAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const { mergePeople } = await import("@/lib/merge");
+  const keep = await db.person.findFirst({ where: { id: str(fd, "keepId"), organizationId: u.organizationId } });
+  const dup = await db.person.findFirst({ where: { id: str(fd, "dupId"), organizationId: u.organizationId } });
+  if (!keep || !dup) back("/admin/testing/finish", { err: "One of those people no longer exists. Refresh and try again." });
+  try { await mergePeople(keep.id, dup.id); } catch (e) { back("/admin/testing/finish", { err: (e as Error).message }); }
+  await db.auditLog.create({ data: { organizationId: u.organizationId, actorId: u.id, action: "person.merge", detail: { kept: keep.id, removed: dup.id, removedName: `${dup.firstName} ${dup.lastName}` } } });
+  back("/admin/testing/finish", { ok: `Merged. ${keep.firstName} ${keep.lastName} now has everything from both records.` });
+}
+
+export async function mergeAllSureAction() {
+  const u = await requireOrgAdmin();
+  const { findDuplicates, mergePeople } = await import("@/lib/merge");
+  let n = 0;
+  // Re-check after each merge: merging one pair can change the next.
+  for (let guard = 0; guard < 50; guard++) {
+    const next = (await findDuplicates(u.organizationId)).find((p) => p.sure);
+    if (!next) break;
+    await mergePeople(next.keep.id, next.dup.id);
+    await db.auditLog.create({ data: { organizationId: u.organizationId, actorId: u.id, action: "person.merge", detail: { kept: next.keep.id, removed: next.dup.id, reason: next.reason } } });
+    n++;
+  }
+  back("/admin/testing/finish", { ok: n ? `Merged ${n} ${n === 1 ? "pair" : "pairs"}.` : "Nothing to merge." });
+}
+
+export async function finishBetaAction(fd: FormData) {
+  const u = await requireOrgAdmin();
+  const { finishBeta } = await import("@/lib/beta-cleanup");
+  const r = await finishBeta(u.organizationId, { removeBlockoutIds: fd.getAll("removeBlockout").map(String) });
+  await db.auditLog.create({ data: { organizationId: u.organizationId, actorId: u.id, action: "beta.finish", detail: r } });
+  back("/admin/testing", { ok: `Beta closed. Removed ${r.services} practice dates, the practice team and the test bot; ${r.testers} testers are regular members again${r.timeOff ? `; removed ${r.timeOff} practice time-off entries` : ""}. Test results are kept below.` });
 }

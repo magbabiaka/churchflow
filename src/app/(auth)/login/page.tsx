@@ -1,3 +1,4 @@
+import { AuthLogo } from "@/components/AuthLogo";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { loginAction } from "@/app/actions/auth";
@@ -10,7 +11,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<Re
   return (
     <div className="auth">
       <div className="box">
-        <img className="logo" src="/brand/tkca-logo-full.png" alt="The King's Court Atlanta" />
+        <AuthLogo />
         <div className="card">
           <h1 style={{ textAlign: "center" }}>Sign in</h1>
           <p className="muted" style={{ textAlign: "center" }}>Your serving schedule, swaps and time off.</p>

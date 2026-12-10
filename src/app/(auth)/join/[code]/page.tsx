@@ -1,3 +1,4 @@
+import { AuthLogo } from "@/components/AuthLogo";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db";
@@ -24,7 +25,7 @@ export default async function Join({ params, searchParams }: { params: Promise<{
   return (
     <div className="auth">
       <div className="box">
-        <img className="logo" src={org.logoUrl} alt={org.name} />
+        <AuthLogo />
         <div className="card">
           <h1 style={{ textAlign: "center" }}>Help us test ChurchFlow</h1>
           <p className="muted" style={{ textAlign: "center" }}>

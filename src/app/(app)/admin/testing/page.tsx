@@ -50,6 +50,7 @@ export default async function Testing({ searchParams }: { searchParams: Promise<
           <a className="btn secondary sm" href="/api/testing/export?format=responses.csv">Tasks CSV</a>
           <a className="btn secondary sm" href="/api/testing/export?format=surveys.csv">Survey CSV</a>
           <a className="btn secondary sm" href="/api/testing/export?format=bugs.csv">Bugs CSV</a>
+          <Link className="btn sm" href="/admin/testing/finish">Finish the beta</Link>
         </div>
       </div>
       <Flash sp={sp} />

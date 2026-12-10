@@ -19,6 +19,11 @@ import { createRound, setUpTester, sendSampleLineup } from "../src/lib/testing";
 import { personalReminders, noticeBars, barsFor } from "../src/lib/notices";
 import { savePhoto, removePhoto } from "../src/lib/photos";
 import { helpTopics } from "../src/lib/help";
+import { sendInvite, consumeInvite } from "../src/lib/invites";
+import { findDuplicates, mergePeople } from "../src/lib/merge";
+import { finishBeta, betaSummary } from "../src/lib/beta-cleanup";
+import { getOrCreateConversation, postMessage, pairKey } from "../src/lib/chat";
+import { hashPassword } from "../src/lib/auth";
 import { inQuietHours, validTwilioSignature } from "../src/lib/messaging";
 import { addDays, localDate, zonedToUtc } from "../src/lib/tz";
 
@@ -35,6 +40,7 @@ async function reset() {
   await db.auditLog.deleteMany({ where });
   await db.testRound.deleteMany({ where });
   await db.notice.deleteMany({ where });
+  await db.invite.deleteMany({ where: { person: { organizationId: { in: (await db.organization.findMany({ where: { slug: "test" } })).map((o) => o.id) } } } });
   await db.conversation.deleteMany({ where });
   await db.availabilityCampaign.deleteMany({ where });
   await db.message.deleteMany({ where });
@@ -346,6 +352,66 @@ async function main() {
   const topics = helpTopics(org);
   ok(topics.length === 7 && topics.every((t) => t.steps.length <= 4), "help guide: 7 tasks, 4 steps or fewer each");
   ok(topics.every((t) => t.steps.every((st) => st.text.split(/\s+/).length <= 14)), "help guide: every step is short");
+
+  console.log("\n18. Forgot password → reset link");
+  await db.person.update({ where: { id: tunde.id }, data: { passwordHash: await hashPassword("OldPass123") } });
+  const tokenOf = (body: string) => body.match(/\/i\/([A-Za-z0-9_-]+)/)![1];
+  await sendInvite(tunde.id, "login");
+  const first = await lastTo(tunde.id, "invite");
+  const rs1 = await db.invite.findFirstOrThrow({ where: { personId: tunde.id }, orderBy: { createdAt: "desc" } });
+  ok(rs1.purpose === "reset" && Math.round((+rs1.expiresAt - Date.now()) / 60000) <= 60, "forgot password → reset link that expires in 1 hour");
+  ok(!!first && /Reset your ChurchFlow password/.test(first.body) && /1 hour/.test(first.body), "the text says it's a password reset and when it expires");
+  await sendInvite(tunde.id, "login");
+  const second = await lastTo(tunde.id, "invite");
+  ok(!(await consumeInvite(tokenOf(first!.body))).ok, "asking again cancels the older reset link");
+  const used = await consumeInvite(tokenOf(second!.body));
+  ok(used.ok && used.purpose === "reset", "the newest link works, and is marked as a reset");
+  ok(!(await consumeInvite(tokenOf(second!.body))).ok, "a reset link works only once");
+  const fresh = await db.person.create({ data: { organizationId: org.id, firstName: "Nia", lastName: "New", phone: "+15550000099" } });
+  await sendInvite(fresh.id, "login");
+  const nInv = await db.invite.findFirstOrThrow({ where: { personId: fresh.id } });
+  ok(nInv.purpose === "invite" && +nInv.expiresAt - Date.now() > 23 * 3600e3, "someone with no password yet gets the 24-hour setup link instead");
+  await sendInvite(tunde.id, "signin");
+  ok((await db.invite.findFirstOrThrow({ where: { personId: tunde.id }, orderBy: { createdAt: "desc" } })).purpose === "invite", "tester re-join link signs in without forcing a reset");
+
+  console.log("\n19. Merge duplicate accounts, finish the beta");
+  const rosterV = await db.person.create({ data: { organizationId: org.id, firstName: "Valerie", lastName: "Edokpa" } });
+  await db.teamMembership.create({ data: { personId: rosterV.id, teamId: team.id } });
+  await db.qualification.create({ data: { personId: rosterV.id, positionId: camera.id } });
+  const testerV = await db.person.create({ data: { organizationId: org.id, firstName: "valerie ", lastName: "EDOKPA", phone: "+15550000077", email: "val@example.com", isTester: true, passwordHash: await hashPassword("ValPass123") } });
+  await db.teamMembership.create({ data: { personId: testerV.id, teamId: team.id } }); // clashes with the roster record's membership
+  await db.blockout.create({ data: { personId: testerV.id, startDate: day(40), endDate: day(42), note: "trip" } });
+  const vChat = await getOrCreateConversation(org.id, testerV.id, ada.id);
+  await postMessage(vChat.id, testerV.id, "Hi Ada, can we trade?", { alert: false });
+  await db.testResponse.create({ data: { roundId: round.id, personId: testerV.id, taskKey: "signup", status: "PASS", ease: 5 } });
+  await db.person.create({ data: { organizationId: org.id, firstName: "Demi", lastName: "Sodimu" } });
+  await db.person.create({ data: { organizationId: org.id, firstName: "Oluwademilade", lastName: "Sodimu", isTester: true } });
+
+  const dups = await findDuplicates(org.id);
+  const vPair = dups.find((d) => [d.keep.id, d.dup.id].includes(rosterV.id));
+  ok(!!vPair && vPair.sure && vPair.keep.id === rosterV.id, "same name (any spacing/case) → exact match; keeps the roster record");
+  ok(dups.some((d) => !d.sure && d.reason === "similar name" && /Sodimu/.test(d.keep.lastName)), "'Demi' vs 'Oluwademilade' Sodimu is flagged to check, not merged automatically");
+  await mergePeople(rosterV.id, testerV.id);
+  const merged = await db.person.findUniqueOrThrow({ where: { id: rosterV.id }, include: { memberships: true, qualifications: true, blockouts: true, testResponses: true } });
+  ok(!(await db.person.findUnique({ where: { id: testerV.id } })), "the duplicate record is gone");
+  ok(merged.phone === "+15550000077" && merged.email === "val@example.com" && !!merged.passwordHash, "kept record picked up the phone, email and password");
+  ok(merged.memberships.length === 1 && merged.qualifications.length === 1, "no doubled team or position");
+  ok(merged.blockouts.length === 1 && merged.testResponses.length === 1, "time off and test answers moved over");
+  const movedChat = await db.conversation.findUnique({ where: { pairKey: pairKey(rosterV.id, ada.id) }, include: { messages: true } });
+  ok(!!movedChat && movedChat.messages.length === 1, "chat history moved and still opens from either side");
+  ok(!(await findDuplicates(org.id)).some((d) => d.sure), "no exact matches left after merging");
+
+  const before = await betaSummary(org.id);
+  ok(before.services > 0 && before.bots.length === 1 && before.practiceTeamIds.length === 1, `beta summary sees ${before.services} practice dates, the bot and the practice team`);
+  const respBefore = await db.testResponse.count({ where: { roundId: round.id } });
+  const fin = await finishBeta(org.id);
+  ok((await db.service.count({ where: { organizationId: org.id, isPractice: true } })) === 0, `practice dates removed (${fin.services})`);
+  ok(!(await db.team.findFirst({ where: { organizationId: org.id, name: "Beta Practice" } })), "practice team removed");
+  ok((await db.person.count({ where: { organizationId: org.id, isTestBot: true } })) === 0, "test bot removed");
+  ok((await db.person.count({ where: { organizationId: org.id, isTester: true } })) === 0, "testers are regular members again");
+  ok(!(await db.testRound.findFirst({ where: { organizationId: org.id, active: true } })), "round closed (tester bar and sign-up link off)");
+  ok((await db.testResponse.count({ where: { roundId: round.id } })) === respBefore, "test answers kept");
+  ok((await db.service.count({ where: { organizationId: org.id, isPractice: false } })) > 0 && (await db.person.findUnique({ where: { id: ada.id } })) !== null, "real services and people untouched");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   await reset();

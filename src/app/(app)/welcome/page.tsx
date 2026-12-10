@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { cookies } from "next/headers";
 import { requireUser } from "@/lib/auth";
 import { formatPhone } from "@/lib/util";
 import { Flash } from "@/components/ui";
@@ -9,20 +10,21 @@ import { updateProfileAction } from "@/app/actions/volunteer";
 export default async function Welcome({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
   const u = await requireUser();
+  const forgot = (await cookies()).get("cf_reset")?.value === "1" && u.mustChangePassword;
   const step = !u.passwordHash || u.mustChangePassword ? 1 : Number(sp.step ?? 2);
   return (
     <main className="narrow">
-      <div className="page-head"><div><h1>Welcome, {u.firstName}</h1><p className="muted" style={{ margin: 0 }}>Step {step} of 3</p></div></div>
+      <div className="page-head"><div><h1>{forgot ? "Reset your password" : `Welcome, ${u.firstName}`}</h1>{!forgot && <p className="muted" style={{ margin: 0 }}>Step {step} of 3</p>}</div></div>
       <Flash sp={sp} />
       {step === 1 && (
         <div className="card">
-          <h2>{u.mustChangePassword ? "Choose a new password" : "Create a password"}</h2>
-          <p className="muted">{u.mustChangePassword ? "You signed in with a temporary password. Pick your own to continue." : "You\u2019ll sign in with your mobile number and this password."}</p>
+          <h2>{u.mustChangePassword ? "Set a new password" : "Create a password"}</h2>
+          <p className="muted">{forgot ? "Choose a new password to finish signing in. Other phones and computers will be signed out." : u.mustChangePassword ? "You signed in with a temporary password. Pick your own to continue." : "You\u2019ll sign in with your mobile number and this password."}</p>
           <form action={setPasswordAction}>
-            <input type="hidden" name="next" value="/welcome?step=2" />
+            <input type="hidden" name="next" value={forgot ? "/?ok=Password+updated.+You%27re+all+set." : "/welcome?step=2"} />
             <div className="field"><label>Password</label><input name="password" type="password" minLength={8} autoComplete="new-password" required /></div>
             <div className="field"><label>Confirm password</label><input name="confirm" type="password" minLength={8} autoComplete="new-password" required /></div>
-            <button className="btn">Continue</button>
+            <button className="btn">{forgot ? "Save new password" : "Continue"}</button>
           </form>
         </div>
       )}

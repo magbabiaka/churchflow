@@ -11,7 +11,8 @@ const key = () => new TextEncoder().encode(process.env.SESSION_SECRET || "dev-on
 export type CurrentUser = Person & { organization: Organization; leadTeamIds: string[] };
 
 export async function createSession(personId: string, orgId: string) {
-  const token = await new SignJWT({ pid: personId, oid: orgId })
+  const { sessionVersion } = await db.person.findUniqueOrThrow({ where: { id: personId }, select: { sessionVersion: true } });
+  const token = await new SignJWT({ pid: personId, oid: orgId, sv: sessionVersion })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("30d")
@@ -35,6 +36,8 @@ export async function getUser(): Promise<CurrentUser | null> {
       include: { organization: true, memberships: { where: { isLead: true } } },
     });
     if (!p) return null;
+    // A password reset bumps sessionVersion, which signs out every device that signed in before it.
+    if (Number(payload.sv ?? 0) !== p.sessionVersion) return null;
     const { memberships, ...rest } = p;
     return { ...rest, leadTeamIds: memberships.map((m) => m.teamId) };
   } catch {

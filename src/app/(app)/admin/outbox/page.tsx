@@ -24,7 +24,7 @@ export default async function Outbox({ searchParams }: { searchParams: Promise<R
         <form action={runTickAction}><button className="btn secondary">Run scheduler now</button></form></div>
       <Flash sp={sp} />
       <section className="card tint">
-        <h2>Simulate a text reply (beta testing)</h2>
+        <h2>Simulate a text reply</h2>
         <form action={simulateReplyAction} className="row">
           <select name="personId" style={{ maxWidth: 240 }} required>{people.map((p) => <option key={p.id} value={p.id}>{p.firstName} {p.lastName}</option>)}</select>
           <input name="body" placeholder="YES, NO, YES 4821…" style={{ maxWidth: 220 }} required />

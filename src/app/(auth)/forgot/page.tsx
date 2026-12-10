@@ -1,3 +1,4 @@
+import { AuthLogo } from "@/components/AuthLogo";
 import Link from "next/link";
 import { requestLinkAction } from "@/app/actions/auth";
 import { Flash } from "@/components/ui";
@@ -7,10 +8,10 @@ export default async function Forgot({ searchParams }: { searchParams: Promise<R
   return (
     <div className="auth">
       <div className="box">
-        <img className="logo" src="/brand/tkca-logo-full.png" alt="The King's Court Atlanta" />
+        <AuthLogo />
         <div className="card">
           <h1 style={{ textAlign: "center" }}>Get a sign-in link</h1>
-          <p className="muted" style={{ textAlign: "center" }}>We&apos;ll send a one-time link that works for 24 hours.</p>
+          <p className="muted" style={{ textAlign: "center" }}>We&apos;ll text you a link. Tap it to set a new password (or to set up your account if you&apos;re new).</p>
           <Flash sp={sp} />
           <form action={requestLinkAction}>
             <div className="field">
